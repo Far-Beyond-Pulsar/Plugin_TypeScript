@@ -24,6 +24,10 @@ export default class Door extends ScriptClass {
     position: Vec3 = Vec3.new_(0, 0, 0);
     label: string = "door";
     @renamedFrom("hp") health: int = 10;
+    @replicated() @onChange("shown") lit: boolean = false;
+    @replicated("owner") keys: int = 0;
+
+    shown(): void { this.label = this.lit ? "lit" : "dark"; }
 
     async open(): Promise<void> {
         await wait(1.5);

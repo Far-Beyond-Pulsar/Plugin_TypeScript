@@ -756,3 +756,50 @@ fn value_types_and_components_compare_with_equality_operators() {
     let m = module("export default class Test { same(v: Vec3, w: Vec3): boolean { return v == w; } differ(v: Vec3, w: Vec3): boolean { return v != w; } }");
     assert!(m.function("same").is_some() && m.function("differ").is_some());
 }
+
+#[test]
+fn fields_say_which_players_are_told_and_what_runs_on_a_change() {
+    let compile = |source: &str| {
+        let class = ClassSource {
+            class_name: "Door",
+            file: "class.ts",
+            source,
+            schema: None,
+        };
+        compile_class(&class, &registry())
+    };
+    let compiled = compile(
+        "export default class Door {
+            @replicated() @onChange(\"moved\") open = false;
+            @replicated(\"owner\") key: int = 0;
+            seen: int = 0;
+            moved(): void { this.seen += 1; }
+        }",
+    );
+    let problems = &compiled.diagnostics;
+    let module = compiled.module.unwrap_or_else(|| panic!("{problems:?}"));
+    use pulsar_script_vm::ReplicateTo::{Everyone, Owner};
+    let told: Vec<_> = module
+        .replicated
+        .iter()
+        .map(|r| (r.variable, r.to))
+        .collect();
+    assert_eq!(told, [(0, Everyone), (1, Owner)]);
+    let watched = module.watched.first().expect("one");
+    assert_eq!(watched.variable, 0);
+    assert_eq!(module.functions[watched.handler as usize].name, "moved");
+
+    for (decorator, problem) in [
+        ("@onChange(\"gone\")", "no method `gone`"),
+        ("@onChange(\"takes\")", "take and return nothing"),
+        ("@replicated(\"some\")", "decorators"),
+        ("@shared()", "decorators"),
+    ] {
+        let source = format!(
+            "export default class Door {{ {decorator} open = false; takes(by: int): void {{}} }}"
+        );
+        let problems = compile(&source).diagnostics;
+        let said = problems.iter().any(|p| p.message.contains(problem));
+        assert!(said, "{decorator}: {problems:?}");
+    }
+}

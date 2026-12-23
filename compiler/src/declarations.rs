@@ -244,6 +244,12 @@ declare function on(event: string, scope: \"self\" | \"global\" | \"class\"): (v
 /** Run a method when the component in an `@ownComponent` field raises an event. */
 declare function onComponent(field: string, event: string): (value: Function, context: ClassMethodDecoratorContext) => void;
 
+/** In a multiplayer game the server's value of the field becomes every player's, or the owner's: `@replicated() score: int = 0;` */
+declare function replicated(to?: \"everyone\" | \"owner\"): (value: undefined, context: ClassFieldDecoratorContext) => void;
+
+/** Run a method of the class after the field changed, whoever changed it: `@onChange(\"openChanged\") open = false;` */
+declare function onChange(method: string): (value: undefined, context: ClassFieldDecoratorContext) => void;
+
 /** Suspend the calling method for `seconds` of game time. Use as `await wait(1.5)` in an `async` method. */
 declare function wait(seconds: number): Promise<void>;
 
