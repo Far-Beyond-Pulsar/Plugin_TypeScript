@@ -20,8 +20,8 @@ use pulsar_script_vm::module_builder::{
     binary_result, BuildError, FunctionBuilder, FunctionHandle, Local, ModuleBuilder,
 };
 use pulsar_script_vm::{
-    BinOp, Constant, Instr, Module, NativeRegistry, Param, Reg, SourceLoc, Type, TypeRegistry,
-    UnOp,
+    BinOp, Constant, Instr, Module, NativeRegistry, Param, Reg, ReplicateTo, SourceLoc, Type,
+    TypeRegistry, UnOp,
 };
 
 use crate::declarations::callable;
@@ -86,6 +86,17 @@ pub fn compile_class(src: &ClassSource<'_>, natives: &NativeRegistry) -> Compile
 }
 
 // ---- state ------------------------------------------------------------------
+
+/// A field as the class declares it.
+struct Field {
+    name: String,
+    ty: Type,
+    default: Option<Constant>,
+    renamed_from: Option<String>,
+    replicate: Option<ReplicateTo>,
+    /// The method `@onChange` names, and where it does.
+    on_change: Option<(String, Span)>,
+}
 
 #[derive(Clone)]
 struct MethodSig {
@@ -357,20 +368,21 @@ impl<'a> Cx<'a> {
 
         // Fields.
         let mut declared = Vec::new();
-        let mut variables: Vec<(String, Type, Option<Constant>)> = Vec::new();
+        let mut variables: Vec<Field> = Vec::new();
         for element in &class.body.body {
             if let ClassElement::PropertyDefinition(property) = element {
-                if let Some((name, ty, default, renamed_from)) = self.field(property) {
-                    if variables.iter().any(|(n, ..)| *n == name) {
+                if let Some(field) = self.field(property) {
+                    let name = &field.name;
+                    if variables.iter().any(|known| known.name == *name) {
                         self.err(property.span, format!("field `{name}` is declared twice"));
                         continue;
                     }
                     declared.push(DeclaredField {
                         name: name.clone(),
-                        ty: ty.to_string(),
-                        renamed_from,
+                        ty: field.ty.to_string(),
+                        renamed_from: field.renamed_from.clone(),
                     });
-                    variables.push((name, ty, default));
+                    variables.push(field);
                 }
             }
         }
@@ -384,13 +396,24 @@ impl<'a> Cx<'a> {
             }
         };
         // The fields are the module's variables; a field keeps the id its schema gave it.
-        for (name, ty, default) in variables {
+        let mut watched = Vec::new();
+        for field in variables {
             let id = schema
                 .as_ref()
-                .and_then(|schema| schema.id_of(&name))
+                .and_then(|schema| schema.id_of(&field.name))
                 .map(str::to_owned);
-            let added = self.modb.add_variable(name, ty, default, id);
-            self.built(added);
+            let added = self
+                .modb
+                .add_variable(field.name, field.ty, field.default, id);
+            let Some(variable) = self.built(added) else {
+                continue;
+            };
+            if let Some(to) = field.replicate {
+                self.modb.replicate_variable(variable, to);
+            }
+            if let Some((method, span)) = field.on_change {
+                watched.push((variable, method, span));
+            }
         }
 
         // Method signatures first, so calls can refer to methods declared later.
@@ -427,9 +450,12 @@ impl<'a> Cx<'a> {
                         continue;
                     }
                     if let Some((params, ret, is_async)) = self.method_sig(&method.value) {
-                        let declared =
-                            self.modb
-                                .declare_function(&name, params.clone(), ret.clone(), exported);
+                        let declared = self.modb.declare_function(
+                            &name,
+                            params.clone(),
+                            ret.clone(),
+                            exported,
+                        );
                         if let Some(handle) = self.built(declared) {
                             let sig = MethodSig {
                                 handle,
@@ -450,6 +476,18 @@ impl<'a> Cx<'a> {
             }
         }
         self.check_lifecycle();
+        for (variable, method, span) in watched {
+            match self.methods.get(&method) {
+                Some(sig) if sig.params.is_empty() && sig.ret == Type::Unit && !sig.is_async => {
+                    self.modb.watch_variable(variable, sig.handle);
+                }
+                Some(_) => self.err(
+                    span,
+                    format!("`{method}` runs on a change: it may take and return nothing, and not be `async`"),
+                ),
+                None => self.err(span, format!("the class has no method `{method}`")),
+            }
+        }
 
         // Lower each method.
         for (function, name) in &methods {
@@ -513,10 +551,7 @@ impl<'a> Cx<'a> {
         }
     }
 
-    fn field(
-        &mut self,
-        property: &oxc_ast::ast::PropertyDefinition<'_>,
-    ) -> Option<(String, Type, Option<Constant>, Option<String>)> {
+    fn field(&mut self, property: &oxc_ast::ast::PropertyDefinition<'_>) -> Option<Field> {
         if property.r#static || property.computed || property.declare {
             self.unsupported(property.span, "static, computed or `declare` fields");
             return None;
@@ -526,13 +561,22 @@ impl<'a> Cx<'a> {
             return None;
         };
         let name = key.name.as_str().to_owned();
-        let mut renamed_from = None;
+        let (mut renamed_from, mut replicate, mut on_change) = (None, None, None);
         for decorator in &property.decorators {
-            match renamed_from_decorator(&decorator.expression) {
-                Some(old) => renamed_from = Some(old),
-                None => self.err(
+            match field_decorator(&decorator.expression) {
+                Some(("renamedFrom", Some(old))) => renamed_from = Some(old),
+                Some(("replicated", None)) => replicate = Some(ReplicateTo::Everyone),
+                Some(("replicated", Some(to))) if to == "everyone" => {
+                    replicate = Some(ReplicateTo::Everyone);
+                }
+                Some(("replicated", Some(to))) if to == "owner" => {
+                    replicate = Some(ReplicateTo::Owner);
+                }
+                Some(("onChange", Some(method))) => on_change = Some((method, decorator.span)),
+                _ => self.err(
                     decorator.span,
-                    "the only decorator a field may have is `@renamedFrom(\"oldName\")`",
+                    "a field may have the decorators `@renamedFrom(\"oldName\")`, `@replicated()`, \
+                     `@replicated(\"owner\")` and `@onChange(\"method\")`",
                 ),
             }
         }
@@ -569,7 +613,20 @@ impl<'a> Cx<'a> {
                 return None;
             }
         };
-        Some((name, ty, default, renamed_from))
+        if replicate.is_some() && !ty.can_travel() {
+            let ty = crate::declarations::ts_type(&ty);
+            let message = format!("field `{name}` cannot be replicated: a `{ty}` cannot be sent");
+            self.err(property.span, message);
+            return None;
+        }
+        Some(Field {
+            name,
+            ty,
+            default,
+            renamed_from,
+            replicate,
+            on_change,
+        })
     }
 
     /// A method's parameter types, return type and whether it is async.
@@ -1882,21 +1939,23 @@ fn number_constant(value: f64, raw: Option<&str>, expected: Option<&Type>) -> (C
     }
 }
 
-/// `@renamedFrom("old")` -> `old`.
-fn renamed_from_decorator(expression: &Expression<'_>) -> Option<String> {
+/// `@renamedFrom("old")` -> `renamedFrom` and `old`.
+fn field_decorator<'a>(expression: &'a Expression<'_>) -> Option<(&'a str, Option<String>)> {
     let Expression::CallExpression(call) = expression else {
         return None;
     };
     let Expression::Identifier(callee) = &call.callee else {
         return None;
     };
-    if callee.name.as_str() != "renamedFrom" || call.arguments.len() != 1 {
-        return None;
-    }
-    match call.arguments[0].as_expression()? {
-        Expression::StringLiteral(s) => Some(s.value.as_str().to_owned()),
-        _ => None,
-    }
+    let argument = match call.arguments.as_slice() {
+        [] => None,
+        [one] => match one.as_expression()? {
+            Expression::StringLiteral(s) => Some(s.value.as_str().to_owned()),
+            _ => return None,
+        },
+        _ => return None,
+    };
+    Some((callee.name.as_str(), argument))
 }
 
 /// Whether control cannot continue past `statement`.

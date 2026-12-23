@@ -88,7 +88,8 @@ fn the_constructs_fixture_is_emitted_unchanged() {
 fn the_example_classes_are_emitted_unchanged() {
     let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples_assets/examples");
     for class in ["Counter", "Door", "Hero", "Patrol"] {
-        let source = std::fs::read_to_string(examples.join(class).join("class.ts")).expect("example");
+        let source =
+            std::fs::read_to_string(examples.join(class).join("class.ts")).expect("example");
         check(class, class, &source);
     }
 }
