@@ -14,6 +14,8 @@ pulsar_class = { workspace = true }
 plugin_editor_api = { workspace = true }
 # The registration types: Language, the server spec, the script compiler trait.
 pulsar_language = { workspace = true }
+# The managed install's download.
+pulsar_download = { workspace = true }
 pulsar_plugins = { workspace = true }
 # The plugin's own setting (compiler diagnostics on/off), through the plugin-settings handle.
 pulsar_settings = { workspace = true }

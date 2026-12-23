@@ -260,13 +260,13 @@ fn install(ctx: &InstallContext) -> Result<(), LocateError> {
     install_pins(&PINS, &install_dir(), &|text| ctx.report(text), &download)
 }
 
-/// Fetch `url` into `dest` over HTTPS, in process (`pulsar_language`'s
-/// client; no system `curl` or PowerShell, #1940). The transport is not
+/// Fetch `url` into `dest` over HTTPS, in process (`pulsar_download`; no
+/// system `curl` or PowerShell, #1940). The transport is not
 /// trusted: the caller checks the digest.
 // The engine's tools directory, outside any project.
 #[allow(clippy::disallowed_methods)]
 fn download(url: &str, dest: &Path) -> Result<(), String> {
-    let bytes = pulsar_language::download::fetch(url)?;
+    let bytes = pulsar_download::fetch(url)?;
     std::fs::write(dest, bytes).map_err(|e| format!("could not write {}: {e}", dest.display()))
 }
 
