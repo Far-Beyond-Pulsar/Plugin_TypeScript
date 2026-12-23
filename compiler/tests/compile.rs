@@ -708,11 +708,13 @@ fn fields_say_which_players_are_told_and_what_runs_on_a_change() {
         }",
     );
     let problems = &compiled.diagnostics;
-    let module = compiled
-        .module
-        .unwrap_or_else(|| panic!("{problems:?}"));
+    let module = compiled.module.unwrap_or_else(|| panic!("{problems:?}"));
     use pulsar_script_vm::ReplicateTo::{Everyone, Owner};
-    let told: Vec<_> = module.replicated.iter().map(|r| (r.variable, r.to)).collect();
+    let told: Vec<_> = module
+        .replicated
+        .iter()
+        .map(|r| (r.variable, r.to))
+        .collect();
     assert_eq!(told, [(0, Everyone), (1, Owner)]);
     let watched = module.watched.first().expect("one");
     assert_eq!(watched.variable, 0);

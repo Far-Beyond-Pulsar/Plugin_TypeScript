@@ -450,9 +450,12 @@ impl<'a> Cx<'a> {
                         continue;
                     }
                     if let Some((params, ret, is_async)) = self.method_sig(&method.value) {
-                        let declared =
-                            self.modb
-                                .declare_function(&name, params.clone(), ret.clone(), exported);
+                        let declared = self.modb.declare_function(
+                            &name,
+                            params.clone(),
+                            ret.clone(),
+                            exported,
+                        );
                         if let Some(handle) = self.built(declared) {
                             let sig = MethodSig {
                                 handle,
@@ -548,10 +551,7 @@ impl<'a> Cx<'a> {
         }
     }
 
-    fn field(
-        &mut self,
-        property: &oxc_ast::ast::PropertyDefinition<'_>,
-    ) -> Option<Field> {
+    fn field(&mut self, property: &oxc_ast::ast::PropertyDefinition<'_>) -> Option<Field> {
         if property.r#static || property.computed || property.declare {
             self.unsupported(property.span, "static, computed or `declare` fields");
             return None;
