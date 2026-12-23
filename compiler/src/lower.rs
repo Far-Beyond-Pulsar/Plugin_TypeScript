@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
     Argument, AssignmentOperator, AssignmentTarget, BinaryOperator, BindingPattern, Class,
-    ClassElement, ClassHeritage, Declaration, ExportDefaultDeclarationKind, Expression,
+    ClassElement, ClassHeritage, Declaration, Decorator, ExportDefaultDeclarationKind, Expression,
     ForStatementInit, FormalParameter, Function, LogicalOperator, MethodDefinitionKind,
     PropertyKey, SimpleAssignmentTarget, Statement, TSAccessibility, TSType, TSTypeName,
     UnaryOperator, UpdateOperator, VariableDeclarationKind,
@@ -20,8 +20,8 @@ use pulsar_script_vm::module_builder::{
     binary_result, BuildError, FunctionBuilder, FunctionHandle, Local, ModuleBuilder,
 };
 use pulsar_script_vm::{
-    BinOp, Constant, EventRef, Instr, Module, NativeRegistry, Param, Reg, ReplicateTo, SourceLoc,
-    SubscriptionScope, Type, TypeRegistry, UnOp,
+    BinOp, Constant, EventRef, Instr, Module, NativeRegistry, Param, Reg, ReplicateTo, RunsOn,
+    SourceLoc, SubscriptionScope, Type, TypeRegistry, UnOp,
 };
 
 use crate::declarations::callable;
@@ -108,6 +108,9 @@ struct MethodSig {
     params: Vec<Type>,
     ret: Type,
     is_async: bool,
+    /// Where a call of it runs in a multiplayer game, and whether one that got
+    /// lost is sent again; `None` is where it is called.
+    remote: Option<(RunsOn, bool)>,
 }
 
 /// The function being lowered: the builder's function, and what only a
@@ -477,11 +480,13 @@ impl<'a> Cx<'a> {
                             exported,
                         );
                         if let Some(handle) = self.built(declared) {
+                            let remote = self.remote(&name, &method.decorators, &params, &ret);
                             let sig = MethodSig {
                                 handle,
                                 params,
                                 ret,
                                 is_async,
+                                remote,
                             };
                             self.subscriptions(method, &sig);
                             self.methods.insert(name.clone(), sig);
@@ -499,6 +504,10 @@ impl<'a> Cx<'a> {
         self.check_lifecycle();
         for (variable, method, span) in watched {
             match self.methods.get(&method) {
+                Some(sig) if sig.remote.is_some() => self.err(
+                    span,
+                    format!("`{method}` runs on a change, wherever the change is known: it may not have `@runsOn`"),
+                ),
                 Some(sig) if sig.params.is_empty() && sig.ret == Type::Unit && !sig.is_async => {
                     self.modb.watch_variable(variable, sig.handle);
                 }
@@ -622,6 +631,9 @@ impl<'a> Cx<'a> {
     /// for. The linker checks the parameters against the event's fields.
     fn subscriptions(&mut self, method: &oxc_ast::ast::MethodDefinition<'_>, sig: &MethodSig) {
         for decorator in &method.decorators {
+            if is_remote(decorator) {
+                continue;
+            }
             let subscription =
                 string_call(&decorator.expression).and_then(|(callee, args)| {
                     match (callee, &args[..]) {
@@ -641,7 +653,7 @@ impl<'a> Cx<'a> {
             let Some((event, scope)) = subscription else {
                 self.err(
                     decorator.span,
-                    "a method may only be decorated with `@on(\"event\", \"self\" | \"global\" | \"class\")` or `@onComponent(\"field\", \"event\")`",
+                    "a method may only be decorated with `@on(\"event\", \"self\" | \"global\" | \"class\")`, `@onComponent(\"field\", \"event\")`, `@runsOn(\"server\" | \"owner\" | \"everyone\")` and `@unreliable()`",
                 );
                 continue;
             };
@@ -707,7 +719,7 @@ impl<'a> Cx<'a> {
         let name = key.name.as_str().to_owned();
         let (mut renamed_from, mut replicate, mut on_change) = (None, None, None);
         for decorator in &property.decorators {
-            match field_decorator(&decorator.expression) {
+            match decorator_call(&decorator.expression) {
                 Some(("renamedFrom", Some(old))) => renamed_from = Some(old),
                 Some(("replicated", None)) => replicate = Some(ReplicateTo::Everyone),
                 Some(("replicated", Some(to))) if to == "everyone" => {
@@ -771,6 +783,60 @@ impl<'a> Cx<'a> {
             replicate,
             on_change,
         })
+    }
+
+    /// Where calls of the method `name` run, from its decorators
+    /// (`MethodSig::remote`).
+    fn remote(
+        &mut self,
+        name: &str,
+        decorators: &[Decorator<'_>],
+        params: &[Type],
+        ret: &Type,
+    ) -> Option<(RunsOn, bool)> {
+        let decorators = decorators.iter().filter(|decorator| is_remote(decorator));
+        let last = decorators.clone().next_back()?.span;
+        let (mut runs_on, mut reliable) = (None, true);
+        for decorator in decorators {
+            let call = decorator_call(&decorator.expression);
+            match call.as_ref().map(|(name, to)| (*name, to.as_deref())) {
+                Some(("runsOn", Some("server"))) => runs_on = Some(RunsOn::Server),
+                Some(("runsOn", Some("owner"))) => runs_on = Some(RunsOn::Owner),
+                Some(("runsOn", Some("everyone"))) => runs_on = Some(RunsOn::Everyone),
+                Some(("unreliable", None)) => reliable = false,
+                _ => {
+                    self.err(
+                        decorator.span,
+                        "where a method runs is `@runsOn(\"server\")`, `@runsOn(\"owner\")` or \
+                         `@runsOn(\"everyone\")` and, with one of them, `@unreliable()`",
+                    );
+                    return None;
+                }
+            }
+        }
+        let Some(runs_on) = runs_on else {
+            self.err(last, "`@unreliable()` is for a method with `@runsOn`");
+            return None;
+        };
+        let engine_calls = ["begin_play", "end_play", "tick", "migrate"];
+        let problem = if engine_calls.contains(&name) {
+            Some("the engine runs it on every machine".to_owned())
+        } else if *ret != Type::Unit {
+            Some("its caller would never get what it returns".to_owned())
+        } else {
+            params.iter().find(|ty| !ty.can_travel()).map(|ty| {
+                let ty = crate::declarations::ts_type(ty);
+                format!("a `{ty}` cannot be sent")
+            })
+        };
+        if let Some(problem) = problem {
+            self.err(
+                last,
+                format!("`{name}` cannot run on another machine: {problem}"),
+            );
+            return None;
+        }
+        Some((runs_on, reliable))
     }
 
     /// A method's parameter types, return type and whether it is async.
@@ -943,6 +1009,12 @@ impl<'a> Cx<'a> {
             b: self.modb.begin_function(sig.handle),
             is_async: sig.is_async,
         };
+        if let Some((runs_on, reliable)) = sig.remote {
+            let opened = (self.modb).open_remote(&mut f.b, sig.handle, runs_on, reliable);
+            if self.built(opened).is_none() {
+                return;
+            }
+        }
         for (index, (parameter, ty)) in function.params.items.iter().zip(&sig.params).enumerate() {
             let BindingPattern::BindingIdentifier(id) = &parameter.pattern else {
                 continue;
@@ -2114,8 +2186,18 @@ fn string_call<'a>(expression: &'a Expression<'_>) -> Option<(&'a str, Vec<&'a s
     Some((callee.name.as_str(), args))
 }
 
+/// Whether it says where a method runs ([`Cx::remote`]). The others are for
+/// the events that it handles.
+fn is_remote(decorator: &Decorator<'_>) -> bool {
+    let callee = match &decorator.expression {
+        Expression::CallExpression(call) => &call.callee,
+        other => other,
+    };
+    matches!(callee, Expression::Identifier(i) if matches!(i.name.as_str(), "runsOn" | "unreliable"))
+}
+
 /// `@renamedFrom("old")` -> `renamedFrom` and `old`.
-fn field_decorator<'a>(expression: &'a Expression<'_>) -> Option<(&'a str, Option<String>)> {
+fn decorator_call<'a>(expression: &'a Expression<'_>) -> Option<(&'a str, Option<String>)> {
     let Expression::CallExpression(call) = expression else {
         return None;
     };

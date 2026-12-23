@@ -28,6 +28,8 @@ export default class Door extends ScriptClass {
     @replicated("owner") keys: int = 0;
 
     shown(): void { this.label = this.lit ? "lit" : "dark"; }
+    @runsOn("server") knock(by: Entity): void { this.keys += 1; }
+    @runsOn("everyone") @unreliable() creak(loud: number): void {}
 
     async open(): Promise<void> {
         await wait(1.5);

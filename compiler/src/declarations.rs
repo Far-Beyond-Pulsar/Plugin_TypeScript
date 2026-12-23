@@ -250,6 +250,12 @@ declare function replicated(to?: \"everyone\" | \"owner\"): (value: undefined, c
 /** Run a method of the class after the field changed, whoever changed it: `@onChange(\"openChanged\") open = false;` */
 declare function onChange(method: string): (value: undefined, context: ClassFieldDecoratorContext) => void;
 
+/** In a multiplayer game a call of the method runs on the server, on the machine of the object's owner, or everywhere: `@runsOn(\"server\") open(): void { .. }`. Only the owner may call the server's. */
+declare function runsOn(where: \"server\" | \"owner\" | \"everyone\"): (value: Function, context: ClassMethodDecoratorContext) => void;
+
+/** Beside `@runsOn`: a call that got lost on the way is not sent again, for calls so frequent that the next one makes up for it. */
+declare function unreliable(): (value: Function, context: ClassMethodDecoratorContext) => void;
+
 /** Suspend the calling method for `seconds` of game time. Use as `await wait(1.5)` in an `async` method. */
 declare function wait(seconds: number): Promise<void>;
 
