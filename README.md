@@ -1,0 +1,61 @@
+# Plugin_TypeScript
+
+TypeScript as a scripting language for Pulsar: a class written in `class.ts` compiles to an engine script module.
+
+`pulsar.typescript` ("TypeScript") is a plugin of
+[Pulsar-Native](https://github.com/Far-Beyond-Pulsar/Pulsar-Native), which
+vendors this repository as a git submodule at `plugins/vendor/typescript`. A
+project turns it on or off in its `Pulsar.toml` (`[plugins]`).
+
+## What it does
+
+A class is a folder `src/classes/<Class>/` holding `class.ts`. The plugin
+compiles it to the same script module a Blueprint class produces, so the engine
+loads, runs and hot-reloads both in the same way. There is no JavaScript
+runtime: the language is a subset of TypeScript, checked against the engine's
+native registry. Imports, generics, closures, arrays and objects are not
+supported.
+
+- **Types.** `Pulsar/types/pulsar.d.ts` is written into the project from the
+  same registry the compiler checks against.
+- **Language server.** The plugin starts typescript-language-server for the
+  code editor. It looks at the person's setting, the project's `node_modules`,
+  then `PATH`, and otherwise offers a managed install with pinned versions. It
+  never installs without being asked.
+- **Compiler diagnostics.** The compiler also checks unsaved text, since the
+  server accepts TypeScript that the subset rejects. The plugin's
+  `compiler_diagnostics` setting turns this off.
+- **Field identity.** `class.schema.json` is written next to the source and
+  keeps each field's identity across edits. Commit it.
+
+It is an editor tool (`editor_only`): a game runs the compiled modules and
+never links it. Editing code is the code editor's job.
+
+## Layout
+
+| Path | What |
+|---|---|
+| `src/` | The language registration, project compilation, the language server and its managed install |
+| `compiler/` | `pulsar_script_ts`: the parser, type checks and lowering to script modules |
+| `tests/`, `compiler/tests/` | The server over a scripted pipe, golden modules, and parity with Blueprints |
+| `examples_assets/examples/` | Example classes, shown read-only in the editor |
+
+`ICON-NOTICE.md` has the notice for the plugin's icon.
+
+## Building and testing
+
+This plugin's crates are members of Pulsar-Native's workspace (their
+dependencies are `workspace = true`), so it builds only inside a Pulsar-Native
+checkout:
+
+```bash
+git clone --recursive https://github.com/Far-Beyond-Pulsar/Pulsar-Native
+cd Pulsar-Native
+cargo check -p plugin_typescript -p pulsar_script_ts --tests
+cargo test -p plugin_typescript -p pulsar_script_ts
+```
+
+A change that spans this plugin and Pulsar-Native merges dependency-first:
+merge here, re-pin `plugins/vendor/typescript` in Pulsar-Native to this
+repository's `main`, then merge the Pulsar-Native PR (Pulsar-Native's
+`.agents/CRATES.md`, "Submodule pins").
