@@ -8,10 +8,15 @@ use pulsar_script_ts::{
 };
 use pulsar_script_vm::{
     Budget, Completion, Continuation, Host, Instance, Module, NativeRegistry, Program, ScriptError,
-    Value, Vm,
+    SubscriptionScope, Value, Vm,
 };
 
 use pulsar_script_math as _;
+
+/// A component for scripts to name in this binary.
+#[derive(Default)]
+struct Probe;
+pulsar_script_vm::script_component!(Probe);
 
 fn registry() -> NativeRegistry {
     NativeRegistry::with_engine_natives()
@@ -37,6 +42,75 @@ fn module(source: &str) -> Module {
         compiled.diagnostics
     );
     compiled.module.expect("a module")
+}
+
+#[test]
+fn decorated_methods_subscribe_and_own_component_fields_use_the_engine_bound_variable() {
+    let module = module(
+        r#"
+        export default class Test extends ScriptClass {
+            @ownComponent hud!: Probe;
+            hits: int = 0;
+
+            @on("Hit", "self") @runsOn("server")
+            on_hit(): void { this.hits += 1; }
+
+            @onComponent("hud", "widget::a.1.clicked")
+            on_clicked(): void { this.hits += 1; }
+        }
+        "#,
+    );
+    let names: Vec<_> = module.variables.iter().map(|v| v.name.as_str()).collect();
+    assert_eq!(names, ["hits", "__component:Probe"]);
+    let subscriptions: Vec<_> = module
+        .subscriptions
+        .iter()
+        .map(|s| (s.event.to_string(), s.scope))
+        .collect();
+    assert_eq!(
+        subscriptions,
+        [
+            ("Hit".to_owned(), SubscriptionScope::Self_),
+            (
+                "widget::a.1.clicked".to_owned(),
+                SubscriptionScope::Component(1)
+            ),
+        ]
+    );
+    let remote = module.remote.iter().map(|r| r.runs_on);
+    assert_eq!(
+        remote.collect::<Vec<_>>(),
+        [pulsar_script_vm::RunsOn::Server]
+    );
+}
+
+#[test]
+fn handler_and_own_component_mistakes_are_reported() {
+    let messages = errors(
+        r#"
+        export default class Test extends ScriptClass {
+            @ownComponent hud!: Probe;
+            @ownComponent count!: int;
+
+            @on("Hit")
+            no_scope(): void {}
+
+            @onComponent("menu", "widget::a.1.clicked")
+            no_field(): void {}
+
+            begin_play(): void { this.hud = this.hud; }
+        }
+        "#,
+    )
+    .join("\n");
+    for expected in [
+        "needs a component type",
+        "may only be decorated with",
+        "no `@ownComponent` field `menu`",
+        "cannot be assigned",
+    ] {
+        assert!(messages.contains(expected), "{expected}: {messages}");
+    }
 }
 
 fn errors(source: &str) -> Vec<String> {
@@ -771,7 +845,7 @@ fn a_method_says_where_its_calls_run() {
     );
 
     for (method, problem) in [
-        ("@runsOn(\"moon\") f(): void {}", "decorators"),
+        ("@runsOn(\"moon\") f(): void {}", "where a method runs"),
         ("@unreliable() f(): void {}", "with `@runsOn`"),
         ("@runsOn(\"server\") f(): int { return 1; }", "never get"),
         (
