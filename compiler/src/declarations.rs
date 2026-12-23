@@ -235,6 +235,12 @@ interface Entity {
 /** Keep a field's identity across a rename: `@renamedFrom(\"oldName\") newName = 0;` */
 declare function renamedFrom(oldName: string): (value: undefined, context: ClassFieldDecoratorContext) => void;
 
+/** In a multiplayer game the server's value of the field becomes every player's, or the owner's: `@replicated() score: int = 0;` */
+declare function replicated(to?: \"everyone\" | \"owner\"): (value: undefined, context: ClassFieldDecoratorContext) => void;
+
+/** Run a method of the class after the field changed, whoever changed it: `@onChange(\"openChanged\") open = false;` */
+declare function onChange(method: string): (value: undefined, context: ClassFieldDecoratorContext) => void;
+
 /** Suspend the calling method for `seconds` of game time. Use as `await wait(1.5)` in an `async` method. */
 declare function wait(seconds: number): Promise<void>;
 
