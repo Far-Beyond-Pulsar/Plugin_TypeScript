@@ -734,3 +734,57 @@ fn fields_say_which_players_are_told_and_what_runs_on_a_change() {
         assert!(said, "{decorator}: {problems:?}");
     }
 }
+
+#[test]
+fn a_method_says_where_its_calls_run() {
+    let compile = |source: &str| {
+        let class = ClassSource {
+            class_name: "Door",
+            file: "class.ts",
+            source,
+            schema: None,
+        };
+        compile_class(&class, &registry())
+    };
+    let compiled = compile(
+        "export default class Door {
+            hits: int = 0;
+            @runsOn(\"server\") knock(by: Entity): void { this.hits += 1; }
+            @runsOn(\"everyone\") @unreliable() creak(loud: number): void {}
+            here(): void { this.creak(0.5); }
+        }",
+    );
+    let problems = &compiled.diagnostics;
+    let module = compiled.module.unwrap_or_else(|| panic!("{problems:?}"));
+    use pulsar_script_vm::RunsOn::{Everyone, Server};
+    let remote: Vec<_> = module
+        .remote
+        .iter()
+        .map(|r| {
+            let name = module.functions[r.function as usize].name.as_str();
+            (name, r.runs_on, r.reliable)
+        })
+        .collect();
+    assert_eq!(
+        remote,
+        [("knock", Server, true), ("creak", Everyone, false)]
+    );
+
+    for (method, problem) in [
+        ("@runsOn(\"moon\") f(): void {}", "decorators"),
+        ("@unreliable() f(): void {}", "with `@runsOn`"),
+        ("@runsOn(\"server\") f(): int { return 1; }", "never get"),
+        (
+            "@runsOn(\"server\") tick(delta: number): void {}",
+            "every machine",
+        ),
+        (
+            "@onChange(\"f\") open = false; @runsOn(\"server\") f(): void {}",
+            "may not have",
+        ),
+    ] {
+        let problems = compile(&format!("export default class Door {{ {method} }}")).diagnostics;
+        let said = problems.iter().any(|p| p.message.contains(problem));
+        assert!(said, "{method}: {problems:?}");
+    }
+}
