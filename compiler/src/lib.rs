@@ -38,7 +38,9 @@
 //! Supported: one class with typed fields (initialised with literals) and
 //! methods; `let`/`const`, assignment and compound assignment, `++`/`--`, `if`,
 //! `while`, `for`, `break`, `continue`, `return`, calls, `&&`, `||`, `!`,
-//! `?:`, arithmetic and comparison; `await wait(seconds)` and awaiting another
+//! `?:`, arithmetic and comparison; `@ownComponent` fields, which the engine
+//! fills with this object's component of that type; `@on("event", scope)` and
+//! `@onComponent("field", "event")` handler methods; `await wait(seconds)` and awaiting another
 //! `async` method of the class; `x as int|number|string` conversions; native
 //! functions as `namespace.name(..)` and methods of engine types (`v.add(w)`,
 //! `v.x`).

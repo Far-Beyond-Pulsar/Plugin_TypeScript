@@ -235,6 +235,15 @@ interface Entity {
 /** Keep a field's identity across a rename: `@renamedFrom(\"oldName\") newName = 0;` */
 declare function renamedFrom(oldName: string): (value: undefined, context: ClassFieldDecoratorContext) => void;
 
+/** Bind a field to this object's first component of its type: `@ownComponent hud!: WidgetComponent;` */
+declare function ownComponent(value: undefined, context: ClassFieldDecoratorContext): void;
+
+/** Run a method when an event arrives: about this object, anywhere, or sent to this class. */
+declare function on(event: string, scope: \"self\" | \"global\" | \"class\"): (value: Function, context: ClassMethodDecoratorContext) => void;
+
+/** Run a method when the component in an `@ownComponent` field raises an event. */
+declare function onComponent(field: string, event: string): (value: Function, context: ClassMethodDecoratorContext) => void;
+
 /** In a multiplayer game the server's value of the field becomes every player's, or the owner's: `@replicated() score: int = 0;` */
 declare function replicated(to?: \"everyone\" | \"owner\"): (value: undefined, context: ClassFieldDecoratorContext) => void;
 

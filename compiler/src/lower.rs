@@ -20,13 +20,17 @@ use pulsar_script_vm::module_builder::{
     binary_result, BuildError, FunctionBuilder, FunctionHandle, Local, ModuleBuilder,
 };
 use pulsar_script_vm::{
-    BinOp, Constant, Instr, Module, NativeRegistry, Param, Reg, ReplicateTo, SourceLoc, Type,
-    TypeRegistry, UnOp,
+    BinOp, Constant, EventRef, Instr, Module, NativeRegistry, Param, Reg, ReplicateTo, SourceLoc,
+    SubscriptionScope, Type, TypeRegistry, UnOp,
 };
 
 use crate::declarations::callable;
 use crate::diagnostic::{Diagnostic, LineIndex};
 use pulsar_script_vm::{ClassSchema, DeclaredField};
+
+/// The variable the engine fills with this object's first component of a class
+/// (`pulsar_game::scripting::bind_class_slots`), as a Blueprint names it.
+const OWN_COMPONENT_PREFIX: &str = "__component:";
 
 /// A class to compile.
 pub struct ClassSource<'a> {
@@ -120,6 +124,8 @@ struct Cx<'a> {
     /// The module under construction: constants, imports, variables, functions.
     modb: ModuleBuilder<'a>,
     methods: HashMap<String, MethodSig>,
+    /// `@ownComponent` fields: the field's name to its engine-bound variable.
+    own_components: HashMap<String, (u32, Type)>,
 }
 
 type Val = (Reg, Type);
@@ -132,6 +138,7 @@ impl<'a> Cx<'a> {
             diagnostics: Vec::new(),
             modb: ModuleBuilder::new(src.class_name, natives),
             methods: HashMap::new(),
+            own_components: HashMap::new(),
         }
     }
 
@@ -369,8 +376,17 @@ impl<'a> Cx<'a> {
         // Fields.
         let mut declared = Vec::new();
         let mut variables: Vec<Field> = Vec::new();
+        let mut own = Vec::new();
         for element in &class.body.body {
             if let ClassElement::PropertyDefinition(property) = element {
+                if property
+                    .decorators
+                    .iter()
+                    .any(|d| is_own_component(&d.expression))
+                {
+                    own.extend(self.own_component_field(property));
+                    continue;
+                }
                 if let Some(field) = self.field(property) {
                     let name = &field.name;
                     if variables.iter().any(|known| known.name == *name) {
@@ -416,6 +432,10 @@ impl<'a> Cx<'a> {
             }
         }
 
+        for (name, component, span) in own {
+            self.add_own_component(name, component, span);
+        }
+
         // Method signatures first, so calls can refer to methods declared later.
         let mut methods: Vec<(&Function<'_>, String)> = Vec::new();
         for element in &class.body.body {
@@ -431,8 +451,8 @@ impl<'a> Cx<'a> {
                         self.unsupported(method.span, what);
                         continue;
                     }
-                    if method.r#static || method.computed || !method.decorators.is_empty() {
-                        self.unsupported(method.span, "static, computed or decorated methods");
+                    if method.r#static || method.computed {
+                        self.unsupported(method.span, "static or computed methods");
                         continue;
                     }
                     let PropertyKey::StaticIdentifier(key) = &method.key else {
@@ -463,6 +483,7 @@ impl<'a> Cx<'a> {
                                 ret,
                                 is_async,
                             };
+                            self.subscriptions(method, &sig);
                             self.methods.insert(name.clone(), sig);
                             methods.push((&method.value, name));
                         }
@@ -520,6 +541,129 @@ impl<'a> Cx<'a> {
                     schema: Some(schema),
                 }
             }
+        }
+    }
+
+    /// An `@ownComponent` field's name and component class.
+    fn own_component_field(
+        &mut self,
+        property: &oxc_ast::ast::PropertyDefinition<'_>,
+    ) -> Option<(String, String, Span)> {
+        let PropertyKey::StaticIdentifier(key) = &property.key else {
+            self.unsupported(property.span, "this field name");
+            return None;
+        };
+        if property.r#static
+            || property.computed
+            || property.declare
+            || property.value.is_some()
+            || property.decorators.len() != 1
+        {
+            self.err(
+                property.span,
+                "an `@ownComponent` field has no initializer, modifier or other decorator",
+            );
+            return None;
+        }
+        if property.type_annotation.is_none() {
+            self.err(
+                property.span,
+                "an `@ownComponent` field needs a component type",
+            );
+            return None;
+        }
+        match self.annotation(&property.type_annotation)? {
+            Type::Component(component) => {
+                Some((key.name.as_str().to_owned(), component, property.span))
+            }
+            _ => {
+                self.err(
+                    property.span,
+                    "an `@ownComponent` field needs a component type",
+                );
+                None
+            }
+        }
+    }
+
+    /// Make `this.<name>` read the variable the engine binds to this object's
+    /// component of class `component`. It is not part of the class's schema:
+    /// it holds nothing to keep.
+    fn add_own_component(&mut self, name: String, component: String, span: Span) {
+        if self.modb.variable(&name).is_some() || self.own_components.contains_key(&name) {
+            self.err(span, format!("field `{name}` is declared twice"));
+            return;
+        }
+        let variable = format!("{OWN_COMPONENT_PREFIX}{component}");
+        let ty = Type::Component(component);
+        let index = match self.modb.variable(&variable) {
+            Some((index, _)) => index,
+            None => {
+                let added = self.modb.add_variable(variable, ty.clone(), None, None);
+                let Some(index) = self.built(added) else {
+                    return;
+                };
+                index
+            }
+        };
+        self.own_components.insert(name, (index, ty));
+    }
+
+    /// The variable `this.<name>` reads.
+    fn this_field(&self, name: &str) -> Option<(u32, Type)> {
+        self.own_components.get(name).cloned().or_else(|| {
+            self.modb
+                .variable(name)
+                .map(|(index, ty)| (index, ty.clone()))
+        })
+    }
+
+    /// The subscriptions a method's `@on` and `@onComponent` decorators ask
+    /// for. The linker checks the parameters against the event's fields.
+    fn subscriptions(&mut self, method: &oxc_ast::ast::MethodDefinition<'_>, sig: &MethodSig) {
+        for decorator in &method.decorators {
+            let subscription =
+                string_call(&decorator.expression).and_then(|(callee, args)| {
+                    match (callee, &args[..]) {
+                        ("on", [event, scope]) => {
+                            let scope = match *scope {
+                                "self" => SubscriptionScope::Self_,
+                                "global" => SubscriptionScope::Global,
+                                "class" => SubscriptionScope::Class,
+                                _ => return None,
+                            };
+                            Some((*event, Ok(scope)))
+                        }
+                        ("onComponent", [field, event]) => Some((*event, Err(*field))),
+                        _ => None,
+                    }
+                });
+            let Some((event, scope)) = subscription else {
+                self.err(
+                    decorator.span,
+                    "a method may only be decorated with `@on(\"event\", \"self\" | \"global\" | \"class\")` or `@onComponent(\"field\", \"event\")`",
+                );
+                continue;
+            };
+            let scope = match scope {
+                Ok(scope) => scope,
+                Err(field) => match self.own_components.get(field) {
+                    Some((variable, _)) => SubscriptionScope::Component(*variable),
+                    None => {
+                        self.err(
+                            decorator.span,
+                            format!("the class has no `@ownComponent` field `{field}`"),
+                        );
+                        continue;
+                    }
+                },
+            };
+            if sig.ret != Type::Unit {
+                self.err(decorator.span, "an event handler returns `void`");
+                continue;
+            }
+            self.modb
+                .subscribe(EventRef::Name(event.to_owned()), sig.handle, scope);
         }
     }
 
@@ -1185,7 +1329,7 @@ impl<'a> Cx<'a> {
     ) -> Option<Val> {
         let name = member.property.name.as_str();
         if matches!(member.object, Expression::ThisExpression(_)) {
-            if let Some((var, ty)) = self.modb.variable(name).map(|(v, t)| (v, t.clone())) {
+            if let Some((var, ty)) = self.this_field(name) {
                 let dst = self.load_var(f, var);
                 return Some((dst, ty));
             }
@@ -1850,6 +1994,13 @@ impl<'a> Cx<'a> {
                 if matches!(member.object, Expression::ThisExpression(_)) =>
             {
                 let name = member.property.name.as_str();
+                if self.own_components.contains_key(name) {
+                    self.err(
+                        member.span,
+                        format!("`this.{name}` is bound by the engine and cannot be assigned"),
+                    );
+                    return None;
+                }
                 match self.modb.variable(name) {
                     Some((var, ty)) => Some(Target::Field(var, ty.clone())),
                     None => {
@@ -1937,6 +2088,30 @@ fn number_constant(value: f64, raw: Option<&str>, expected: Option<&Type>) -> (C
     } else {
         (Constant::Float(value), Type::Float)
     }
+}
+
+/// `@ownComponent`.
+fn is_own_component(expression: &Expression<'_>) -> bool {
+    matches!(expression, Expression::Identifier(i) if i.name.as_str() == "ownComponent")
+}
+
+/// `name("a", "b")`: the callee and its string arguments.
+fn string_call<'a>(expression: &'a Expression<'_>) -> Option<(&'a str, Vec<&'a str>)> {
+    let Expression::CallExpression(call) = expression else {
+        return None;
+    };
+    let Expression::Identifier(callee) = &call.callee else {
+        return None;
+    };
+    let args = call
+        .arguments
+        .iter()
+        .map(|argument| match argument.as_expression()? {
+            Expression::StringLiteral(s) => Some(s.value.as_str()),
+            _ => None,
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some((callee.name.as_str(), args))
 }
 
 /// `@renamedFrom("old")` -> `renamedFrom` and `old`.
