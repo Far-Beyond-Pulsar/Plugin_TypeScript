@@ -80,6 +80,9 @@ jobs:
         with:
           components: rustfmt, clippy
           cache-workspaces: pulsar
+          # As in Pulsar's ci.yml: unset, the action exports `-D warnings`, which fails on any
+          # crate of the workspace and replaces the flags of `.cargo/config.toml`.
+          rustflags: ""
 
       - name: Free disk space
         run: |
@@ -119,22 +122,27 @@ jobs:
           # shellcheck disable=SC2086 # one -p per word
           cargo fmt $PACKAGES -- --check
 
-      # The allow-list is Pulsar-Native's (its ci.yml).
+      # The allow-list and the two runs are Pulsar-Native's (its ci.yml): files are touched
+      # through `engine_fs` in what ships, and tests may write their own (its clippy.toml).
       - name: clippy (includes cargo check)
         working-directory: pulsar
         run: |
-          # shellcheck disable=SC2086 # one -p per word
-          cargo clippy $PACKAGES $ROOT_FEATURES --all-targets -- \
-            -A warnings \
-            -A dead_code \
-            -A clippy::too_many_arguments \
-            -A clippy::type_complexity \
-            -A clippy::match_like_matches_macro \
-            -A clippy::only_used_in_recursion \
-            -A improper_ctypes_definitions \
-            -A clippy::field_reassign_with_default \
-            -A clippy::result_large_err \
+          allowed=(
+            -A warnings
+            -A dead_code
+            -A clippy::too_many_arguments
+            -A clippy::type_complexity
+            -A clippy::match_like_matches_macro
+            -A clippy::only_used_in_recursion
+            -A improper_ctypes_definitions
+            -A clippy::field_reassign_with_default
+            -A clippy::result_large_err
             -A clippy::doc_overindented_list_items
+          )
+          # shellcheck disable=SC2086 # one -p per word
+          cargo clippy $PACKAGES $ROOT_FEATURES --lib --bins -- "${allowed[@]}" -D clippy::disallowed-methods
+          # shellcheck disable=SC2086 # one -p per word
+          cargo clippy $PACKAGES $ROOT_FEATURES --all-targets -- "${allowed[@]}" -A clippy::disallowed-methods
 
       - name: Install nextest
         uses: taiki-e/install-action@1168f6810a3cb30a3514bf5756a3b7f0422c6df8 # v2.87.28
@@ -142,10 +150,18 @@ jobs:
           tool: nextest
 
       # Pulsar's `ci` profile (.config/nextest.toml) leaves out the suites that
-      # render real frames; run those on a GPU machine.
+      # render real frames; run those on a GPU machine. The tests load the
+      # implementation libraries at run time, which `cargo nextest` alone does
+      # not build: they are built first, with the same package selection
+      # (`just test-crate` in Pulsar-Native).
       - name: Tests
         working-directory: pulsar
         timeout-minutes: 60
+        env:
+          IMPL: -p scenedb_impl -p profiling_impl -p pulsar_workspace_hack --features scenedb_impl/gpu
         run: |
-          # shellcheck disable=SC2086 # one -p per word
-          cargo nextest run --profile ci $PACKAGES $ROOT_FEATURES --no-fail-fast --no-tests=pass
+          # shellcheck disable=SC2086 # lists of arguments, left unquoted to split
+          cargo build $PACKAGES $IMPL $ROOT_FEATURES --lib --tests
+          # shellcheck disable=SC2086
+          cargo nextest run --profile ci $PACKAGES $IMPL $ROOT_FEATURES --no-fail-fast --no-tests=pass \
+            -E 'not package(scenedb_impl) and not package(profiling_impl) and not package(pulsar_workspace_hack)'
