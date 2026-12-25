@@ -1,0 +1,4 @@
+"Compiler diagnostics": "Diagnósticos do compilador"
+"Diagnostics": "Diagnósticos"
+"Show the Pulsar compiler's problems as you type, beside the language server's. The language server accepts TypeScript the script subset does not (imports, arrow functions, generics); with this off, those only fail at Play.": "Mostrar os problemas do compilador Pulsar enquanto você digita, junto aos do servidor de linguagem. O servidor aceita TypeScript que o subconjunto de scripts não aceita (imports, arrow functions, generics); com isto desligado, esses só falham no Play."
+"TypeScript classes: language server diagnostics and the Pulsar compiler's": "Classes TypeScript: diagnósticos do servidor de linguagem e do compilador Pulsar"

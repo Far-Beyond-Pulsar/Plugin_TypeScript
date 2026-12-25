@@ -46,6 +46,9 @@
 //! server) and the plugin's settings, gated by the plugin, so a project that
 //! disables it has no TypeScript.
 
+// The settings' text, in the Interface Language (`locales/`).
+rust_i18n::i18n!("locales", fallback = "en");
+
 mod archive;
 mod compile;
 mod examples;
@@ -83,6 +86,8 @@ pub const LANGUAGE: plugin_editor_api::Language = plugin_editor_api::Language {
 /// What the plugin registers (this crate is its root): its examples and its
 /// language.
 pub fn build(p: &mut pulsar_plugins::PluginBuilder) {
+    // Text registered in English, translated where shown (`locales/`).
+    pulsar_plugins::translations!(p);
     // The icon the editor shows beside this plugin (Extensions window).
     p.add(pulsar_plugins::PluginIcon {
         origin: p.origin(),
