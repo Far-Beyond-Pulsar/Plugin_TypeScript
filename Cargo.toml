@@ -6,6 +6,7 @@ edition = "2021"
 description = "TypeScript as a scripting language: one Language registration (extensions, the class.ts marker, the compiler, typescript-language-server: discovery, a pinned managed install, tsconfig, live compiler diagnostics) that compiles src/classes/<Class>/class.ts to engine script modules (pulsar_script_ts, in ./compiler). It has no editor; code editing is the code editor's job."
 
 [dependencies]
+rust-i18n = { workspace = true }
 engine_fs = { workspace = true }
 # The compiler: the TypeScript subset to engine script modules (oxc, lowering).
 pulsar_script_ts = { workspace = true }

@@ -1,0 +1,4 @@
+"Compiler diagnostics": "コンパイラの診断"
+"Diagnostics": "診断"
+"Show the Pulsar compiler's problems as you type, beside the language server's. The language server accepts TypeScript the script subset does not (imports, arrow functions, generics); with this off, those only fail at Play.": "言語サーバーの診断に加え、入力中に Pulsar コンパイラの問題を表示する。言語サーバーはスクリプトのサブセットが対応しない TypeScript（import、アロー関数、ジェネリクス）を受け付けるため、オフにすると Play 時に初めて失敗します。"
+"TypeScript classes: language server diagnostics and the Pulsar compiler's": "TypeScript クラス: 言語サーバーと Pulsar コンパイラの診断"
