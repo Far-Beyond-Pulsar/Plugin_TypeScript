@@ -862,3 +862,14 @@ fn a_method_says_where_its_calls_run() {
         assert!(said, "{method}: {problems:?}");
     }
 }
+
+#[test]
+fn a_field_can_be_left_out_of_saves() {
+    let left = module(
+        "export default class Test {
+            @dontSave shake = 0.5;
+            score: int = 0;
+        }",
+    );
+    assert_eq!(left.unsaved, [0]);
+}

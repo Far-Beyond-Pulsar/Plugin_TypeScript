@@ -98,6 +98,8 @@ struct Field {
     default: Option<Constant>,
     renamed_from: Option<String>,
     replicate: Option<ReplicateTo>,
+    /// `@dontSave`: a saved game leaves it out.
+    dont_save: bool,
     /// The method `@onChange` names, and where it does.
     on_change: Option<(String, Span)>,
 }
@@ -430,6 +432,9 @@ impl<'a> Cx<'a> {
             if let Some(to) = field.replicate {
                 self.modb.replicate_variable(variable, to);
             }
+            if field.dont_save {
+                self.modb.leave_out_of_saves(variable);
+            }
             if let Some((method, span)) = field.on_change {
                 watched.push((variable, method, span));
             }
@@ -718,8 +723,16 @@ impl<'a> Cx<'a> {
         };
         let name = key.name.as_str().to_owned();
         let (mut renamed_from, mut replicate, mut on_change) = (None, None, None);
+        let mut dont_save = false;
         for decorator in &property.decorators {
+            // The one decorator that is written without a call.
+            if matches!(&decorator.expression, Expression::Identifier(id) if id.name == "dontSave")
+            {
+                dont_save = true;
+                continue;
+            }
             match decorator_call(&decorator.expression) {
+                Some(("dontSave", None)) => dont_save = true,
                 Some(("renamedFrom", Some(old))) => renamed_from = Some(old),
                 Some(("replicated", None)) => replicate = Some(ReplicateTo::Everyone),
                 Some(("replicated", Some(to))) if to == "everyone" => {
@@ -732,7 +745,7 @@ impl<'a> Cx<'a> {
                 _ => self.err(
                     decorator.span,
                     "a field may have the decorators `@renamedFrom(\"oldName\")`, `@replicated()`, \
-                     `@replicated(\"owner\")` and `@onChange(\"method\")`",
+                     `@replicated(\"owner\")`, `@dontSave` and `@onChange(\"method\")`",
                 ),
             }
         }
@@ -781,6 +794,7 @@ impl<'a> Cx<'a> {
             default,
             renamed_from,
             replicate,
+            dont_save,
             on_change,
         })
     }
