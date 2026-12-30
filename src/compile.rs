@@ -4,7 +4,9 @@ use engine_fs::virtual_fs as vfs;
 use std::path::{Path, PathBuf};
 
 use plugin_editor_api::{CompileDiagnostic, DiagnosticSeverity, NativeRegistry};
-use pulsar_script_ts::{compile_class, ClassSchema, ClassSource, Severity};
+use pulsar_script_ts::{
+    check_module, compile_class_with, ClassSchema, ClassSource, Compiled, Severity, Sources,
+};
 
 pub const CLASS_FILE: &str = "class.ts";
 pub const SCHEMA_FILE: &str = "class.schema.json";
@@ -34,6 +36,75 @@ fn class_dirs(root: &Path) -> Vec<PathBuf> {
 
 fn diagnostic(class: &str, file: &Path, message: impl Into<String>) -> CompileDiagnostic {
     CompileDiagnostic::error(Some(class.to_owned()), Some(file.to_path_buf()), message)
+}
+
+/// The project's `src`, which a class folder is in and imports stay in.
+fn src_of(class_dir: &Path) -> PathBuf {
+    let classes = class_dir.parent().unwrap_or(class_dir);
+    classes.parent().unwrap_or(classes).to_path_buf()
+}
+
+/// `path` relative to `src`, `/`-separated.
+fn relative(src: &Path, path: &Path) -> Option<String> {
+    let parts: Option<Vec<&str>> = path
+        .strip_prefix(src)
+        .ok()?
+        .components()
+        .map(|c| c.as_os_str().to_str())
+        .collect();
+    Some(parts?.join("/"))
+}
+
+/// `src` joined with a `/`-separated path.
+fn under(src: &Path, path: &str) -> PathBuf {
+    path.split('/')
+        .fold(src.to_path_buf(), |p, part| p.join(part))
+}
+
+/// Compile the class in `dir` from `source`, reading what it imports.
+fn compile_source(
+    dir: &Path,
+    class: &str,
+    source: &str,
+    schema: Option<&ClassSchema>,
+    natives: &NativeRegistry,
+) -> Compiled {
+    let src = src_of(dir);
+    let relative = relative(&src, dir).unwrap_or_default();
+    let read = |path: &str| vfs::read_to_string(&under(&src, path)).ok();
+    compile_class_with(
+        &ClassSource {
+            class_name: class,
+            file: CLASS_FILE,
+            source,
+            schema,
+        },
+        natives,
+        &Sources {
+            dir: &relative,
+            read: &read,
+        },
+    )
+}
+
+/// The compiler's problems with `source` as the text of `file`, a file that
+/// classes import. Nothing for a file outside `project_root`'s `src`.
+pub fn check_imported_source(
+    project_root: &Path,
+    file: &Path,
+    source: &str,
+    natives: &NativeRegistry,
+) -> Vec<CompileDiagnostic> {
+    let src = project_root.join("src");
+    let Some(path) = relative(&src, file) else {
+        return Vec::new();
+    };
+    if !path.ends_with(".ts") || path.ends_with(".d.ts") {
+        return Vec::new();
+    }
+    let read = |path: &str| vfs::read_to_string(&under(&src, path)).ok();
+    let diagnostics = check_module(&path, source, natives, &read);
+    problems_of(None, file, &src, &diagnostics)
 }
 
 /// The class's saved field identity, when it has one; `Err` is the problem of
@@ -69,21 +140,15 @@ pub fn check_class_source(
         Ok(schema) => schema,
         Err(problem) => return vec![problem],
     };
-    let compiled = compile_class(
-        &ClassSource {
-            class_name: &class,
-            file: CLASS_FILE,
-            source,
-            schema: previous.as_ref(),
-        },
-        natives,
-    );
-    problems_of(&class, &file, &compiled.diagnostics)
+    let compiled = compile_source(dir, &class, source, previous.as_ref(), natives);
+    problems_of(Some(&class), &file, &src_of(dir), &compiled.diagnostics)
 }
 
+/// `file` is where a problem is, unless it names an imported file of `src`.
 fn problems_of(
-    class: &str,
+    class: Option<&str>,
     file: &Path,
+    src: &Path,
     diagnostics: &[pulsar_script_ts::Diagnostic],
 ) -> Vec<CompileDiagnostic> {
     diagnostics
@@ -93,8 +158,12 @@ fn problems_of(
                 Severity::Error => DiagnosticSeverity::Error,
                 Severity::Warning => DiagnosticSeverity::Warning,
             },
-            class: Some(class.to_owned()),
-            file: Some(file.to_path_buf()),
+            class: class.map(str::to_owned),
+            file: Some(
+                d.file
+                    .as_deref()
+                    .map_or_else(|| file.to_path_buf(), |path| under(src, path)),
+            ),
             location: d.location(),
             end_location: d.end_location(),
             message: d.message.clone(),
@@ -127,16 +196,9 @@ pub fn compile_class_dir(
         Err(problem) => return vec![problem],
     };
 
-    let compiled = compile_class(
-        &ClassSource {
-            class_name: &class,
-            file: CLASS_FILE,
-            source: &source,
-            schema: previous.as_ref(),
-        },
-        natives,
-    );
-    let mut problems = problems_of(&class, &file, &compiled.diagnostics);
+    let compiled = compile_source(dir, &class, &source, previous.as_ref(), natives);
+    let src = src_of(dir);
+    let mut problems = problems_of(Some(&class), &file, &src, &compiled.diagnostics);
 
     let Some(module) = compiled.module else {
         if write {
@@ -162,8 +224,10 @@ pub fn compile_class_dir(
             )]
         }
     };
-    // The schema the module was compiled against is part of its source.
-    let hash = pulsar_class::modules::source_hash(&[file.clone(), schema_path.clone()]);
+    // The schema and the imported files are part of the module's source.
+    let mut sources = vec![file.clone(), schema_path.clone()];
+    sources.extend(compiled.imports.iter().map(|path| under(&src, path)));
+    let hash = pulsar_class::modules::source_hash(&sources);
     if let Err(e) = store.write(&entry, LANGUAGE_ID, hash, json.as_bytes()) {
         problems.push(io_error("the module", store.root(), e));
         return problems;
