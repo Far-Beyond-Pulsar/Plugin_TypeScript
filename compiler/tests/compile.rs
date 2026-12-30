@@ -466,10 +466,6 @@ fn unsupported_constructs_are_rejected_with_a_position_and_a_reason() {
             "accessors",
         ),
         (
-            "export default class Test { f(): void { for (const a of []) {} } }",
-            "for ... of",
-        ),
-        (
             "export default class Test { f(): void { var x = 1; } }",
             "var",
         ),
@@ -860,5 +856,159 @@ fn a_method_says_where_its_calls_run() {
         let problems = compile(&format!("export default class Door {{ {method} }}")).diagnostics;
         let said = problems.iter().any(|p| p.message.contains(problem));
         assert!(said, "{method}: {problems:?}");
+    }
+}
+
+// ---- arrays and maps -------------------------------------------------------------
+
+#[test]
+fn arrays_are_built_read_changed_and_searched() {
+    let mut run = Run::new(module(
+        r#"
+        export default class Test {
+            items: int[] = [3, 1];
+            grid: Array<number[]> = [[0, 0], [0, 0]];
+
+            fill(): int {
+                this.items.push(4);
+                this.items.unshift(9);          // 9 3 1 4
+                this.items[1] += 10;            // 9 13 1 4
+                this.items.splice(2, 1);        // 9 13 4
+                this.items.splice(1, 0, 5);     // 9 5 13 4
+                const first = this.items.shift()!;
+                const last = this.items.pop()!; // 5 13
+                return first * 100 + last * 10 + this.items.length + this.items.indexOf(13)
+                    + (this.items.includes(5) ? 1000 : 0);
+            }
+            nested(): number {
+                this.grid[1][0] += 2.5;
+                this.grid[0].push(7);
+                return this.grid[1][0] + this.grid[0][2] + (this.grid[0].length as number);
+            }
+            sum(): int {
+                let total = 0;
+                for (const item of this.items) {
+                    if (item > 10) continue;
+                    this.items.push(100);       // the loop goes over what was there
+                    total += item;
+                }
+                return total * 100 + this.items.length;
+            }
+            copy(): int {
+                const mine = [...this.items];
+                mine.push(1);
+                return mine.length - this.items.length;
+            }
+        }
+        "#,
+    ));
+    assert_eq!(run.call("fill", &[]), int(900 + 40 + 2 + 1 + 1000));
+    assert_eq!(run.call("nested", &[]), float(2.5 + 7.0 + 3.0));
+    assert_eq!(run.call("sum", &[]), int(500 + 3));
+    assert_eq!(run.call("copy", &[]), int(1));
+}
+
+#[test]
+fn maps_are_built_read_changed_and_walked() {
+    let mut run = Run::new(module(
+        r#"
+        export default class Test {
+            stock: Map<string, int> = new Map([["wood", 3], ["iron", 1]]);
+            bags: Map<int, string[]> = new Map<int, string[]>();
+
+            trade(): int {
+                this.stock.set("gold", 7);
+                this.stock.set("wood", this.stock.get("wood")! + 2);
+                const had = this.stock.delete("iron");
+                const none = this.stock.get("iron") ?? 40;
+                return (had ? 1000 : 0) + none + this.stock.size + (this.stock.has("gold") ? 100 : 0);
+            }
+            walk(): string {
+                let out = "";
+                for (const [name, count] of this.stock) out += name + (count as string);
+                for (const name of this.stock.keys()) out += name;
+                for (const count of this.stock.values()) out += count as string;
+                return out;
+            }
+            bag(): int {
+                this.bags.set(1, []);
+                this.bags.get(1)!.push("a");
+                this.bags.get(1)!.push("b");
+                const names = Array.from(this.bags.keys());
+                this.stock.clear();
+                return this.bags.get(1)!.length * 10 + names.length + this.stock.size;
+            }
+        }
+        "#,
+    ));
+    assert_eq!(run.call("trade", &[]), int(1000 + 40 + 2 + 100));
+    assert_eq!(
+        run.call("walk", &[]),
+        Value::Str("gold7wood5goldwood75".into())
+    );
+    assert_eq!(run.call("bag", &[]), int(21));
+}
+
+#[test]
+fn a_change_javascript_would_show_elsewhere_is_an_error() {
+    for body in [
+        "f(xs: int[]): void { xs.push(1); }",
+        "f(): void { const xs = this.items; xs.push(1); }",
+        "f(): void { let xs: int[] = []; xs = this.items; xs[0] = 1; }",
+        "f(): void { const xs = [1]; this.items = xs; xs.push(1); }",
+        "f(): void { for (const row of this.grid) row.push(1); }",
+        "f(): void { const xs = [1]; const ys = xs; xs.push(2); }",
+    ] {
+        let source = format!(
+            "export default class Test {{ items: int[] = []; grid: int[][] = []; {body} }}"
+        );
+        let problems = errors(&source);
+        assert!(
+            problems.iter().any(|p| p.contains("copied")),
+            "{body}: {problems:?}"
+        );
+    }
+}
+
+#[test]
+fn mistakes_are_named_with_a_likely_fix() {
+    for (body, needle) in [
+        (
+            "score: int = 0; f(): void { this.scroe += 1; }",
+            "did you mean `score`?",
+        ),
+        (
+            "score: int = 0; f(): int { return score; }",
+            "did you mean `this.score`?",
+        ),
+        (
+            "jump(): void {} f(): void { this.jmup(); }",
+            "did you mean `jump`?",
+        ),
+        (
+            "f(): void { console.log(\"x\"); }",
+            "did you mean `log.info`?",
+        ),
+        (
+            "f(): void { const xs = [1]; xs.forEach(1); }",
+            "for (const x of items)",
+        ),
+        (
+            "f(): void { const xs = []; }",
+            "an empty array needs a type",
+        ),
+        (
+            "xs: int[] = []; f(): int { return this.xs[1.5]; }",
+            "an array index is an `int`",
+        ),
+        ("f(s: string): string { return s + 1; }", "x as string"),
+        ("f(): void { const p = { a: 1 }; }", "object literals"),
+    ] {
+        let source = format!("export default class Test {{ {body} }}");
+        let problems = errors(&source);
+        assert!(
+            problems.iter().any(|p| p.contains(needle)),
+            "{body}: {problems:?}"
+        );
     }
 }

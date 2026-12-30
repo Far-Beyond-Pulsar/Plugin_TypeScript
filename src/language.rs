@@ -7,7 +7,8 @@ use plugin_editor_api::{CompileDiagnostic, NativeRegistry, ScriptLanguage};
 use pulsar_language::CheckContext;
 
 use crate::compile::{
-    check_class_source, compile_project_classes, validate_project_classes, CLASS_FILE, LANGUAGE_ID,
+    check_class_source, check_imported_source, compile_project_classes, validate_project_classes,
+    CLASS_FILE, LANGUAGE_ID,
 };
 use crate::settings;
 
@@ -31,9 +32,8 @@ impl ScriptLanguage for TypeScriptLanguage {
         settings::compiler_diagnostics_enabled()
     }
 
-    /// The compiler's verdict on a class's unsaved `class.ts`. Only a class
-    /// this language owns has one: any other `.ts` file is the language
-    /// server's alone.
+    /// The compiler's verdict on unsaved text: a class's `class.ts`, when this
+    /// language owns the class, or a file under `src` that classes import.
     fn check_source(&self, ctx: &CheckContext, path: &Path, text: &str) -> Vec<CompileDiagnostic> {
         if !settings::compiler_diagnostics_enabled() {
             return Vec::new();
@@ -41,12 +41,12 @@ impl ScriptLanguage for TypeScriptLanguage {
         let Some(dir) = path.parent() else {
             return Vec::new();
         };
-        if path.file_name().and_then(|n| n.to_str()) != Some(CLASS_FILE)
-            || !pulsar_class::is_owned_by(dir, LANGUAGE_ID)
-        {
+        if path.file_name().and_then(|n| n.to_str()) != Some(CLASS_FILE) {
+            return check_imported_source(ctx.project_root, path, text, ctx.natives);
+        }
+        if !pulsar_class::is_owned_by(dir, LANGUAGE_ID) {
             return Vec::new();
         }
-        let _ = ctx.project_root;
         check_class_source(dir, text, ctx.natives)
     }
 }

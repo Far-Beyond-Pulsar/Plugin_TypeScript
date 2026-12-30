@@ -13,8 +13,9 @@ A class is a folder `src/classes/<Class>/` holding `class.ts`. The plugin
 compiles it to the same script module a Blueprint class produces, so the engine
 loads, runs and hot-reloads both in the same way. There is no JavaScript
 runtime: the language is a subset of TypeScript, checked against the engine's
-native registry. Imports, generics, closures, arrays and objects are not
-supported.
+native registry. Classes have arrays, maps and tuples, and import
+functions, constants and types from other `.ts` files under `src/`. Generics,
+closures and object literals are not supported.
 
 - **Types.** `Pulsar/types/pulsar.d.ts` is written into the project from the
   same registry the compiler checks against.
