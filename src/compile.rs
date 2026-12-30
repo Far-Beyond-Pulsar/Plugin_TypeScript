@@ -173,7 +173,7 @@ pub fn compile_class_dir(
         if previous.as_ref() != Some(&schema) {
             match serde_json::to_string_pretty(&schema) {
                 Ok(text) => {
-                    if let Err(e) = vfs::write_file(&schema_path, (text + "\n").as_bytes()) {
+                    if let Err(e) = vfs::save_file(&schema_path, (text + "\n").as_bytes()) {
                         problems.push(io_error("the schema", &schema_path, e.to_string()));
                     }
                 }
@@ -233,7 +233,7 @@ pub(crate) fn write_declarations(root: &Path, natives: &NativeRegistry) {
     if let Some(parent) = path.parent() {
         let _ = vfs::create_dir_all(parent);
     }
-    if let Err(e) = vfs::write_file(&path, text.as_bytes()) {
+    if let Err(e) = vfs::save_file(&path, text.as_bytes()) {
         tracing::warn!("could not write {}: {e}", path.display());
     }
 }
