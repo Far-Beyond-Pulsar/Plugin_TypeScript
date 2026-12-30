@@ -20,6 +20,9 @@ pub struct Diagnostic {
     pub column: u32,
     pub end_line: u32,
     pub end_column: u32,
+    /// The imported file the problem is in, relative to `src`; `None` for the
+    /// class's own file.
+    pub file: Option<String>,
 }
 
 impl Diagnostic {
@@ -31,6 +34,7 @@ impl Diagnostic {
             column,
             end_line: 0,
             end_column: 0,
+            file: None,
         }
     }
 

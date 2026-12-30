@@ -225,3 +225,35 @@ fn the_language_is_discoverable_without_naming_the_crate() {
     let dir = project(&[("src/classes/Door/class.ts", DOOR)]);
     assert!(registry.is_class_dir(&dir.path().join("src/classes/Door")));
 }
+
+#[test]
+fn a_class_compiles_with_the_files_it_imports() {
+    let user = "import { twice } from \"../Shared/math\";
+        export default class Door { f(): int { return twice(2); } }";
+    let dir = project(&[
+        ("src/classes/Door/class.ts", user),
+        (
+            "src/classes/Shared/math.ts",
+            "export function twice(x: int): int { return x * 2; }",
+        ),
+    ]);
+    let problems = compile_project_classes(dir.path(), &natives());
+    assert!(problems.is_empty(), "{problems:#?}");
+
+    std::fs::write(
+        dir.path().join("src/classes/Shared/math.ts"),
+        "export function twice(x: int): int { return this.x; }",
+    )
+    .unwrap();
+    let problems = compile_project_classes(dir.path(), &natives());
+    assert!(
+        problems
+            .iter()
+            .any(|p| p.file.as_ref().is_some_and(|f| f.ends_with("math.ts"))),
+        "{problems:#?}"
+    );
+    assert!(
+        !module_path(dir.path(), "Door").exists(),
+        "no module from an older source is left"
+    );
+}

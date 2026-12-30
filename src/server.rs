@@ -128,7 +128,7 @@ fn progress(event: &ProgressEvent) -> Option<ProgressText> {
     (ServerHooks::DEFAULT.progress)(event)
 }
 
-/// The tsconfig of the class folder: classes are ambient (no imports), the
+/// The tsconfig of the class folder: the classes and the files they import, the
 /// natives come from the generated declarations, and the DOM is off so
 /// `window` and the browser's names do not shadow the script natives.
 pub(crate) fn tsconfig_text() -> String {
@@ -147,7 +147,7 @@ pub(crate) fn tsconfig_text() -> String {
         "    \"skipLibCheck\": true,",
         "    \"moduleDetection\": \"legacy\"",
         "  },",
-        "  \"include\": [\"**/class.ts\", \"../../Pulsar/types/*.d.ts\"]",
+        "  \"include\": [\"**/*.ts\", \"../../Pulsar/types/*.d.ts\"]",
         "}",
         "",
     ]
@@ -230,7 +230,7 @@ mod tests {
         assert_eq!(json["compilerOptions"]["noEmit"], true);
         let include = json["include"].as_array().unwrap();
         assert!(include.iter().any(|i| i == "../../Pulsar/types/*.d.ts"));
-        assert!(include.iter().any(|i| i == "**/class.ts"));
+        assert!(include.iter().any(|i| i == "**/*.ts"));
     }
 
     #[test]

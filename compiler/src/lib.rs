@@ -37,21 +37,32 @@
 //!
 //! Supported: one class with typed fields (initialised with literals) and
 //! methods; `let`/`const`, assignment and compound assignment, `++`/`--`, `if`,
-//! `while`, `for`, `break`, `continue`, `return`, calls, `&&`, `||`, `!`,
-//! `?:`, arithmetic and comparison; `@ownComponent` fields, which the engine
-//! fills with this object's component of that type; `@on("event", scope)` and
-//! `@onComponent("field", "event")` handler methods; `await wait(seconds)` and awaiting another
-//! `async` method of the class; `x as int|number|string` conversions; native
-//! functions as `namespace.name(..)` and methods of engine types (`v.add(w)`,
-//! `v.x`).
+//! `while`, `for`, `for..of`, `break`, `continue`, `return`, calls, `&&`, `||`,
+//! `!`, `?:`, arithmetic and comparison; arrays, maps and tuples; functions,
+//! constants and type aliases outside the class, in the same file or imported
+//! with a relative path; `@ownComponent` fields, which the engine fills with
+//! this object's component of that type; `@on("event", scope)` and
+//! `@onComponent("field", "event")` handler methods; `await wait(seconds)` and
+//! awaiting an `async` method or function; `x as int|number|string`
+//! conversions; native functions as `namespace.name(..)` and methods of engine
+//! types (`v.add(w)`, `v.x`).
 //!
-//! Not supported, and rejected with a message rather than ignored: imports,
-//! generics, closures and arrow functions, object and array literals,
-//! destructuring, template literals, `switch`, `try`/`throw`, `for..of`/`in`,
-//! labels, classes other than the script class, getters/setters, static
-//! members, constructors, optional chaining, `any`, unions, `Promise` outside
-//! an `async` return, and arbitrary promises or timers. Anything that would
-//! need a JavaScript runtime stays out.
+//! Not supported, and rejected with a message rather than ignored: imports from
+//! packages, default and namespace imports, generics, closures and arrow
+//! functions (so no `map`, `filter` or `sort`), object literals, destructuring
+//! (except `[key, value]` in a loop over a map), template literals, `switch`,
+//! `try`/`throw`, `for..in`, labels, classes other than the script class,
+//! getters/setters, static members, constructors, optional chaining, `any`,
+//! unions, `Promise` outside an `async` return, and arbitrary promises or
+//! timers. Anything that would need a JavaScript runtime stays out.
+//!
+//! # Arrays and maps are values
+//!
+//! Assigning an array or a map, or passing it, copies it. A change to a field,
+//! to an element of one, or to a variable made from a literal is written back
+//! where it lives. A change that JavaScript would also show somewhere else (to
+//! a parameter, to a variable copied from another, to a loop's element) is a
+//! compile error.
 //!
 //! # Numbers
 //!
@@ -76,10 +87,11 @@
 mod declarations;
 mod diagnostic;
 mod lower;
+mod suggest;
 
 pub use declarations::{declarations, ts_name, ts_type};
 pub use diagnostic::{Diagnostic, Severity};
-pub use lower::{compile_class, ClassSource, Compiled};
+pub use lower::{check_module, compile_class, compile_class_with, ClassSource, Compiled, Sources};
 // The schema lives in the script VM, beside `ModuleBuilder`: any text language
 // keeps its fields' ids the same way.
 pub use pulsar_script_vm::{ClassSchema, DeclaredField, SchemaField};

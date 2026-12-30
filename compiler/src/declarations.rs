@@ -244,6 +244,8 @@ declare function on(event: string, scope: \"self\" | \"global\" | \"class\"): (v
 /** Run a method when the component in an `@ownComponent` field raises an event. */
 declare function onComponent(field: string, event: string): (value: Function, context: ClassMethodDecoratorContext) => void;
 
+/** A saved game leaves the field out, so a loaded one starts it as the level does: `@dontSave shake: number = 0;` */
+declare function dontSave(value: undefined, context: ClassFieldDecoratorContext): void;
 /** In a multiplayer game the server's value of the field becomes every player's, or the owner's: `@replicated() score: int = 0;` */
 declare function replicated(to?: \"everyone\" | \"owner\"): (value: undefined, context: ClassFieldDecoratorContext) => void;
 

@@ -4,15 +4,19 @@
 //! the script type system and the native registry, so what compiles is
 //! exactly what the VM verifier accepts. See the crate docs for the subset.
 
-use std::collections::HashMap;
+mod collections;
+mod modules;
+
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
-    Argument, AssignmentOperator, AssignmentTarget, BinaryOperator, BindingPattern, Class,
-    ClassElement, ClassHeritage, Declaration, Decorator, ExportDefaultDeclarationKind, Expression,
-    ForStatementInit, FormalParameter, Function, LogicalOperator, MethodDefinitionKind,
-    PropertyKey, SimpleAssignmentTarget, Statement, TSAccessibility, TSType, TSTypeName,
-    UnaryOperator, UpdateOperator, VariableDeclarationKind,
+    Argument, ArrayExpression, ArrayExpressionElement, AssignmentOperator, AssignmentTarget,
+    BinaryOperator, BindingPattern, Class, ClassElement, ClassHeritage, Declaration, Decorator,
+    ExportDefaultDeclarationKind, Expression, ForStatementInit, FormalParameter, Function,
+    LogicalOperator, MethodDefinitionKind, NewExpression, PropertyKey, SimpleAssignmentTarget,
+    Statement, TSAccessibility, TSType, TSTypeName, TSTypeOperatorOperator, UnaryOperator,
+    UpdateOperator, VariableDeclarationKind,
 };
 use oxc_parser::Parser;
 use oxc_span::{GetSpan, SourceType, Span};
@@ -26,7 +30,11 @@ use pulsar_script_vm::{
 
 use crate::declarations::callable;
 use crate::diagnostic::{Diagnostic, LineIndex};
-use pulsar_script_vm::{ClassSchema, DeclaredField};
+use crate::suggest::meant;
+use collections::{is_collection, Place};
+pub use modules::Sources;
+use modules::{Items, Refused};
+use pulsar_script_vm::{ClassSchema, DeclaredField, TypeRegistry as Types};
 
 /// The variable the engine fills with this object's first component of a class
 /// (`pulsar_game::scripting::bind_class_slots`), as a Blueprint names it.
@@ -53,9 +61,75 @@ pub struct Compiled {
     /// The schema to store next to the source. `Some` whenever the fields
     /// could be reconciled, even if the class has other errors.
     pub schema: Option<ClassSchema>,
+    /// The imported files, by their path relative to `src`: the module depends
+    /// on them as much as on the class's own file.
+    pub imports: Vec<String>,
 }
 
+impl Compiled {
+    fn failed(diagnostics: Vec<Diagnostic>, imports: Vec<String>) -> Self {
+        Self {
+            module: None,
+            diagnostics,
+            schema: None,
+            imports,
+        }
+    }
+}
+
+/// Compile a class that imports nothing.
 pub fn compile_class(src: &ClassSource<'_>, natives: &NativeRegistry) -> Compiled {
+    let none = |_: &str| None;
+    let sources = Sources {
+        dir: "",
+        read: &none,
+    };
+    compile_class_with(src, natives, &sources)
+}
+
+/// Check a file that classes import: the problems in it and in what it
+/// imports. `file` is its path relative to `src`.
+pub fn check_module(
+    file: &str,
+    source: &str,
+    natives: &NativeRegistry,
+    read: &dyn Fn(&str) -> Option<String>,
+) -> Vec<Diagnostic> {
+    // A class that only imports the file: everything in it is checked.
+    let name = file.rsplit('/').next().unwrap_or(file);
+    let import = format!("import {{}} from \"./{name}\";\nexport default class Check {{}}\n");
+    let text = |path: &str| {
+        if path == file {
+            Some(source.to_owned())
+        } else {
+            read(path)
+        }
+    };
+    let compiled = compile_class_with(
+        &ClassSource {
+            class_name: "Check",
+            file: "class.ts",
+            source: &import,
+            schema: None,
+        },
+        natives,
+        &Sources {
+            dir: modules::folder(file),
+            read: &text,
+        },
+    );
+    compiled.diagnostics
+}
+
+/// Compile a class that may import files of the project.
+pub fn compile_class_with(
+    src: &ClassSource<'_>,
+    natives: &NativeRegistry,
+    sources: &Sources<'_>,
+) -> Compiled {
+    // Before the allocator, which the trees borrow from along with these.
+    let texts = modules::reachable(src.source, sources);
+    let imports: Vec<String> = texts.keys().cloned().collect();
     let allocator = Allocator::default();
     let parsed = Parser::new(&allocator, src.source, SourceType::ts()).parse();
     let lines = LineIndex::new(src.source);
@@ -66,27 +140,36 @@ pub fn compile_class(src: &ClassSource<'_>, natives: &NativeRegistry) -> Compile
             .labels
             .first()
             .map_or((0, 0), |label| (label.offset(), label.len()));
-        let start = cx.lines.position(src.source, offset);
-        let end = cx.lines.position(src.source, offset + len);
-        cx.diagnostics
-            .push(Diagnostic::spanning(error.message.to_string(), start, end));
+        cx.err(Span::new(offset, offset + len), error.message.to_string());
     }
     if !cx.diagnostics.is_empty() {
-        return Compiled {
-            module: None,
-            diagnostics: cx.diagnostics,
-            schema: None,
-        };
+        return Compiled::failed(cx.diagnostics, imports);
     }
 
-    let Some(class) = cx.find_class(&parsed.program.body) else {
-        return Compiled {
-            module: None,
-            diagnostics: cx.diagnostics,
-            schema: None,
-        };
+    // The imported files, then the class's own.
+    let mut trees = Vec::new();
+    for (path, text) in &texts {
+        let (program, errors) = modules::parse(&allocator, text);
+        cx.enter(path, text);
+        for (message, start, end) in errors {
+            cx.err(Span::new(start, end), message);
+        }
+        trees.push((path, text, program));
+    }
+    if !cx.diagnostics.is_empty() {
+        return Compiled::failed(cx.diagnostics, imports);
+    }
+    for (path, text, program) in &trees {
+        cx.enter(path, text);
+        cx.collect_module(path, text, &program.body);
+    }
+    cx.enter("", src.source);
+    let Some(class) = cx.find_class(&parsed.program.body, sources.dir) else {
+        return Compiled::failed(cx.diagnostics, imports);
     };
-    cx.compile(class)
+    let mut compiled = cx.compile(class);
+    compiled.imports = imports;
+    compiled
 }
 
 // ---- state ------------------------------------------------------------------
@@ -98,6 +181,8 @@ struct Field {
     default: Option<Constant>,
     renamed_from: Option<String>,
     replicate: Option<ReplicateTo>,
+    /// `@dontSave`: a saved game leaves it out.
+    dont_save: bool,
     /// The method `@onChange` names, and where it does.
     on_change: Option<(String, Span)>,
 }
@@ -105,12 +190,28 @@ struct Field {
 #[derive(Clone)]
 struct MethodSig {
     handle: FunctionHandle,
+    /// The module function's name.
+    name: String,
     params: Vec<Type>,
     ret: Type,
     is_async: bool,
     /// Where a call of it runs in a multiplayer game, and whether one that got
     /// lost is sent again; `None` is where it is called.
     remote: Option<(RunsOn, bool)>,
+    span: Span,
+}
+
+/// What one file declares beside the class.
+struct Scope<'a, 'p> {
+    text: &'a str,
+    items: Items<'p>,
+    functions: HashMap<String, MethodSig>,
+    constants: HashMap<String, Constant>,
+    /// The type aliases already resolved; `None` while one is being resolved,
+    /// or when it could not be.
+    types: HashMap<String, Option<Type>>,
+    /// An imported name to the file and the name it has there.
+    imported: HashMap<String, (String, String)>,
 }
 
 /// The function being lowered: the builder's function, and what only a
@@ -118,10 +219,24 @@ struct MethodSig {
 struct Fx {
     b: FunctionBuilder,
     is_async: bool,
+    /// A function outside the class: it has no `this`.
+    outside: bool,
+    /// The arrays and maps in locals that may not be changed, and why.
+    shared: HashMap<Reg, &'static str>,
+    /// Every local's name, to suggest one for a misspelling.
+    names: HashSet<String>,
 }
 
-struct Cx<'a> {
+struct Cx<'a, 'p> {
     src: &'a ClassSource<'a>,
+    /// The file being lowered: its path relative to `src` (empty for the
+    /// class's own) and its text.
+    file: String,
+    text: &'a str,
+    natives: &'a NativeRegistry,
+    /// The class file's and every imported file's declarations, by path.
+    scopes: BTreeMap<String, Scope<'a, 'p>>,
+    fields: Vec<String>,
     lines: LineIndex,
     diagnostics: Vec<Diagnostic>,
     /// The module under construction: constants, imports, variables, functions.
@@ -133,10 +248,15 @@ struct Cx<'a> {
 
 type Val = (Reg, Type);
 
-impl<'a> Cx<'a> {
+impl<'a, 'p> Cx<'a, 'p> {
     fn new(src: &'a ClassSource<'a>, natives: &'a NativeRegistry, lines: LineIndex) -> Self {
         Self {
             src,
+            file: String::new(),
+            text: src.source,
+            natives,
+            scopes: BTreeMap::new(),
+            fields: Vec::new(),
             lines,
             diagnostics: Vec::new(),
             modb: ModuleBuilder::new(src.class_name, natives),
@@ -146,10 +266,30 @@ impl<'a> Cx<'a> {
     }
 
     fn err(&mut self, span: Span, message: impl Into<String>) {
-        let start = self.lines.position(self.src.source, span.start);
-        let end = self.lines.position(self.src.source, span.end);
-        self.diagnostics
-            .push(Diagnostic::spanning(message, start, end));
+        let start = self.lines.position(self.text, span.start);
+        let end = self.lines.position(self.text, span.end);
+        let mut diagnostic = Diagnostic::spanning(message, start, end);
+        diagnostic.file = (!self.file.is_empty()).then(|| self.file.clone());
+        self.diagnostics.push(diagnostic);
+    }
+
+    /// Lower and report in the file `path` from here on.
+    fn enter(&mut self, path: &str, text: &'a str) {
+        self.file = path.to_owned();
+        self.text = text;
+        self.lines = LineIndex::new(text);
+    }
+
+    /// Whether `this` means nothing here: in a function outside the class.
+    fn no_this(&mut self, f: &Fx, span: Span) -> bool {
+        let outside = f.outside;
+        if outside {
+            self.err(
+                span,
+                "a function outside the class has no `this`: pass what it needs as a parameter",
+            );
+        }
+        outside
     }
 
     fn unsupported(&mut self, span: Span, what: &str) {
@@ -181,8 +321,39 @@ impl<'a> Cx<'a> {
 
     // ---- finding the class ---------------------------------------------------
 
-    fn find_class<'p>(&mut self, body: &'p [Statement<'p>]) -> Option<&'p Class<'p>> {
+    fn scope(&mut self, path: &str, text: &'a str, items: Items<'p>) {
+        self.scopes.insert(
+            path.to_owned(),
+            Scope {
+                text,
+                items,
+                functions: HashMap::new(),
+                constants: HashMap::new(),
+                types: HashMap::new(),
+                imported: HashMap::new(),
+            },
+        );
+    }
+
+    /// The declarations of an imported file, which holds nothing else.
+    fn collect_module(&mut self, path: &str, text: &'a str, body: &'p [Statement<'p>]) {
+        let mut items = Items::default();
+        for statement in body {
+            match items.take(statement, modules::folder(path)) {
+                Ok(true) => {}
+                Ok(false) => self.err(
+                    statement.span(),
+                    "an imported file holds functions, constants and types: a class is not imported, it is placed and reached with events",
+                ),
+                Err((span, message)) => self.err(span, message),
+            }
+        }
+        self.scope(path, text, items);
+    }
+
+    fn find_class(&mut self, body: &'p [Statement<'p>], dir: &str) -> Option<&'p Class<'p>> {
         let mut found: Option<&'p Class<'p>> = None;
+        let mut items = Items::default();
         for statement in body {
             let class = match statement {
                 Statement::ExportDefaultDeclaration(e) => match &e.declaration {
@@ -195,9 +366,12 @@ impl<'a> Cx<'a> {
                 Statement::ExportDeclaration(e) => match &e.declaration {
                     Declaration::ClassDeclaration(c) => Some(&**c),
                     Declaration::TSTypeAliasDeclaration(_)
-                    | Declaration::TSInterfaceDeclaration(_) => None,
+                    | Declaration::TSInterfaceDeclaration(_) => {
+                        self.take(&mut items, statement, dir);
+                        None
+                    }
                     _ => {
-                        self.err(e.span, "only the script class may be exported");
+                        self.err(e.span, "only the script class may be exported: move what other classes use to a file of its own and import it");
                         None
                     }
                 },
@@ -206,19 +380,8 @@ impl<'a> Cx<'a> {
                     None
                 }
                 Statement::ClassDeclaration(c) => Some(&**c),
-                // Types are checked by tooling against the generated declarations; they carry no behaviour.
-                Statement::TSTypeAliasDeclaration(_)
-                | Statement::TSInterfaceDeclaration(_)
-                | Statement::EmptyStatement(_) => None,
-                Statement::ImportDeclaration(i) => {
-                    self.err(i.span, "imports are not supported: everything a class may use is declared by the generated declarations");
-                    None
-                }
                 other => {
-                    self.err(
-                        other.span(),
-                        "only the script class may appear at the top level",
-                    );
+                    self.take(&mut items, other, dir);
                     None
                 }
             };
@@ -240,7 +403,232 @@ impl<'a> Cx<'a> {
                 0,
             ));
         }
+        self.scope("", self.src.source, items);
         found
+    }
+
+    fn take(&mut self, items: &mut Items<'p>, statement: &'p Statement<'p>, dir: &str) {
+        let taken: Result<bool, Refused> = items.take(statement, dir);
+        match taken {
+            Ok(true) => {}
+            Ok(false) => self.err(
+                statement.span(),
+                "only the script class, imports, functions, constants and types may appear at the top level",
+            ),
+            Err((span, message)) => self.err(span, message),
+        }
+    }
+
+    // ---- imports, functions, constants -----------------------------------------
+
+    /// Check every import and record where its names come from.
+    fn link_imports(&mut self) {
+        let paths: Vec<String> = self.scopes.keys().cloned().collect();
+        for path in &paths {
+            let text = self.scopes[path].text;
+            self.enter(path, text);
+            let imports =
+                std::mem::take(&mut self.scopes.get_mut(path).expect("listed").items.imports);
+            for import in imports {
+                let Some(target) = import.path else {
+                    continue;
+                };
+                if !self.scopes.contains_key(&target) {
+                    self.err(import.span, format!("there is no file `src/{target}`"));
+                    continue;
+                }
+                for (local, theirs, span) in import.names {
+                    let items = &self.scopes[&target].items;
+                    let exported: Vec<String> = items
+                        .functions
+                        .iter()
+                        .filter(|(_, exported)| *exported)
+                        .filter_map(|(f, _)| f.id.as_ref().map(|i| i.name.as_str().to_owned()))
+                        .chain(items.consts.iter().filter(|(_, e)| *e).flat_map(|(d, _)| {
+                            d.declarations.iter().filter_map(|one| match &one.id {
+                                BindingPattern::BindingIdentifier(id) => {
+                                    Some(id.name.as_str().to_owned())
+                                }
+                                _ => None,
+                            })
+                        }))
+                        .chain(
+                            items
+                                .types
+                                .iter()
+                                .filter(|(_, (_, e))| *e)
+                                .map(|(name, _)| name.clone()),
+                        )
+                        .collect();
+                    if !exported.contains(&theirs) {
+                        let hint = meant(&theirs, exported.iter().map(String::as_str));
+                        self.err(span, format!("`src/{target}` exports no `{theirs}`{hint}"));
+                        continue;
+                    }
+                    if self.declares(path, &local) {
+                        self.err(span, format!("`{local}` is declared twice"));
+                        continue;
+                    }
+                    let scope = self.scopes.get_mut(path).expect("listed");
+                    scope.imported.insert(local, (target.clone(), theirs));
+                }
+            }
+        }
+    }
+
+    /// Whether the file at `path` declares or imports `name`.
+    fn declares(&self, path: &str, name: &str) -> bool {
+        let scope = &self.scopes[path];
+        scope.imported.contains_key(name)
+            || scope.items.types.contains_key(name)
+            || scope
+                .items
+                .functions
+                .iter()
+                .any(|(f, _)| f.id.as_ref().is_some_and(|i| i.name == name))
+            || scope.items.consts.iter().any(|(d, _)| {
+                d.declarations.iter().any(|one| {
+                    matches!(&one.id, BindingPattern::BindingIdentifier(id) if id.name == name)
+                })
+            })
+    }
+
+    /// The file and name that `name`, written in the current file, stands for.
+    fn home(&self, name: &str) -> (String, String) {
+        self.scopes
+            .get(&self.file)
+            .and_then(|scope| scope.imported.get(name))
+            .cloned()
+            .unwrap_or_else(|| (self.file.clone(), name.to_owned()))
+    }
+
+    /// The value of the constant `name` of the file at `path`, working it out
+    /// the first time.
+    fn evaluate(&mut self, path: &str, name: &str, seen: &mut HashSet<(String, String)>) {
+        if self
+            .scopes
+            .get(path)
+            .is_none_or(|s| s.constants.contains_key(name))
+        {
+            return;
+        }
+        let found = self.scopes[path].items.consts.iter().find_map(|(d, _)| {
+            let d: &'p oxc_ast::ast::VariableDeclaration<'p> = d;
+            d.declarations.iter().find(
+                |one| matches!(&one.id, BindingPattern::BindingIdentifier(id) if id.name == name),
+            )
+        });
+        let Some(declarator) = found else {
+            return;
+        };
+        let back = (self.file.clone(), self.text);
+        let text = self.scopes[path].text;
+        self.enter(path, text);
+        if !seen.insert((path.to_owned(), name.to_owned())) {
+            self.err(declarator.span, format!("`{name}` is defined by itself"));
+        } else if let Some(init) = &declarator.init {
+            let annotated = self.annotation(&declarator.type_annotation);
+            // What it names first, so that they are known.
+            for named in names_in(init) {
+                let (from, theirs) = self.home(named);
+                self.evaluate(&from, &theirs, seen);
+            }
+            if let Some((constant, ty)) = self.const_value(init, annotated.as_ref()) {
+                match annotated {
+                    Some(a) if a != ty => self.mismatch(init.span(), &a, &ty),
+                    _ => {
+                        let scope = self.scopes.get_mut(path).expect("listed");
+                        scope.constants.insert(name.to_owned(), constant);
+                    }
+                }
+            }
+        }
+        self.enter(&back.0, back.1);
+    }
+
+    fn constant_named(&self, name: &str) -> Option<Constant> {
+        let (path, theirs) = self.home(name);
+        self.scopes.get(&path)?.constants.get(&theirs).cloned()
+    }
+
+    fn function_named(&self, name: &str) -> Option<MethodSig> {
+        let (path, theirs) = self.home(name);
+        self.scopes.get(&path)?.functions.get(&theirs).cloned()
+    }
+
+    /// Declare every constant and function outside the class, so that the
+    /// class and the functions can use them in any order.
+    fn declare_items(&mut self) {
+        self.link_imports();
+        let paths: Vec<String> = self.scopes.keys().cloned().collect();
+        for path in &paths {
+            let names: Vec<String> = self.scopes[path]
+                .items
+                .consts
+                .iter()
+                .flat_map(|(d, _)| d.declarations.iter())
+                .filter_map(|one| match &one.id {
+                    BindingPattern::BindingIdentifier(id) => Some(id.name.as_str().to_owned()),
+                    _ => None,
+                })
+                .collect();
+            for name in names {
+                self.evaluate(path, &name, &mut HashSet::new());
+            }
+        }
+        for path in &paths {
+            let text = self.scopes[path].text;
+            self.enter(path, text);
+            for (function, _) in self.scopes[path].items.functions.clone() {
+                let Some(id) = &function.id else {
+                    self.err(function.span, "a function needs a name");
+                    continue;
+                };
+                let name = id.name.as_str().to_owned();
+                if self.scopes[path].functions.contains_key(&name) {
+                    self.err(id.span, format!("function `{name}` is declared twice"));
+                    continue;
+                }
+                let Some((params, ret, is_async)) = self.method_sig(function) else {
+                    continue;
+                };
+                let full = format!("{path}::{name}");
+                let declared =
+                    self.modb
+                        .declare_function(&full, params.clone(), ret.clone(), false);
+                if let Some(handle) = self.built(declared) {
+                    let sig = MethodSig {
+                        handle,
+                        name: full,
+                        params,
+                        ret,
+                        is_async,
+                        remote: None,
+                        span: id.span,
+                    };
+                    let scope = self.scopes.get_mut(path).expect("listed");
+                    scope.functions.insert(name, sig);
+                }
+            }
+        }
+        self.enter("", self.src.source);
+    }
+
+    fn lower_functions(&mut self) {
+        let paths: Vec<String> = self.scopes.keys().cloned().collect();
+        for path in &paths {
+            let text = self.scopes[path].text;
+            self.enter(path, text);
+            for (function, _) in self.scopes[path].items.functions.clone() {
+                let Some(name) = function.id.as_ref().map(|i| i.name.as_str()) else {
+                    continue;
+                };
+                if let Some(sig) = self.scopes[path].functions.get(name).cloned() {
+                    self.lower_method(function, name, &sig);
+                }
+            }
+        }
+        self.enter("", self.src.source);
     }
 
     // ---- types ---------------------------------------------------------------
@@ -253,6 +641,9 @@ impl<'a> Cx<'a> {
             TSType::TSStringKeyword(_) => Some(Type::Str),
             TSType::TSVoidKeyword(_) => Some(Type::Unit),
             TSType::TSParenthesizedType(p) => self.resolve_type(&p.type_annotation),
+            TSType::TSTypeOperatorType(o) if o.operator == TSTypeOperatorOperator::Readonly => {
+                self.resolve_type(&o.type_annotation)
+            }
             TSType::TSArrayType(array) => Some(Type::list(self.resolve_type(&array.element_type)?)),
             TSType::TSTupleType(tuple) => {
                 let mut items = Vec::new();
@@ -267,16 +658,23 @@ impl<'a> Cx<'a> {
                     return None;
                 };
                 let name = name.name.as_str();
+                let args: Vec<_> = reference
+                    .type_arguments
+                    .iter()
+                    .flat_map(|a| a.params.iter())
+                    .collect();
                 match name {
                     "int" => Some(Type::Int),
                     "float" => Some(Type::Float),
                     "Entity" => Some(Type::Entity),
+                    "Array" | "ReadonlyArray" => {
+                        let [element] = args[..] else {
+                            self.err(span, "`Array` takes an element type: `Array<int>`");
+                            return None;
+                        };
+                        Some(Type::list(self.resolve_type(element)?))
+                    }
                     "Map" => {
-                        let args: Vec<_> = reference
-                            .type_arguments
-                            .iter()
-                            .flat_map(|a| a.params.iter())
-                            .collect();
                         let [key, value] = args[..] else {
                             self.err(
                                 span,
@@ -293,16 +691,58 @@ impl<'a> Cx<'a> {
                     }
                     _ => match self.modb.engine_type(name) {
                         Some(ty) => Some(ty),
-                        None => {
-                            self.err(span, format!("unknown type `{name}`"));
-                            None
-                        }
+                        None => self.alias(name, span),
                     },
                 }
             }
             _ => {
-                self.err(span, "this type is not supported: use number, int, boolean, string, Entity, or a type the engine provides");
+                self.err(span, "this type is not supported: use number, int, boolean, string, an array, a `Map`, a tuple, Entity, or a type the engine provides");
                 None
+            }
+        }
+    }
+
+    /// The type a type alias of the current file, or one it imports, names.
+    fn alias(&mut self, name: &str, span: Span) -> Option<Type> {
+        let (path, theirs) = self.home(name);
+        let known = self.scopes.get(&path).and_then(|scope| {
+            scope
+                .items
+                .types
+                .get(&theirs)
+                .map(|(ty, _)| (*ty, scope.types.get(&theirs).cloned(), scope.text))
+        });
+        let Some((annotation, resolved, text)) = known else {
+            let engine = Types::global();
+            let names = engine
+                .components()
+                .map(|c| c.name)
+                .chain(engine.value_types())
+                .chain([
+                    "int", "number", "boolean", "string", "Entity", "Map", "Array",
+                ]);
+            let hint = meant(name, names);
+            self.err(span, format!("unknown type `{name}`{hint}"));
+            return None;
+        };
+        match resolved {
+            Some(Some(ty)) => Some(ty),
+            Some(None) => {
+                self.err(span, format!("the type `{name}` cannot be worked out: it contains itself, or has an error"));
+                None
+            }
+            None => {
+                let set = |cx: &mut Self, ty| {
+                    let scope = cx.scopes.get_mut(&path).expect("found");
+                    scope.types.insert(theirs.clone(), ty);
+                };
+                set(self, None);
+                let back = (self.file.clone(), self.text);
+                self.enter(&path, text);
+                let ty = self.resolve_type(annotation);
+                self.enter(&back.0, back.1);
+                set(self, ty.clone());
+                ty
             }
         }
     }
@@ -346,7 +786,24 @@ impl<'a> Cx<'a> {
 
     // ---- compiling the class ---------------------------------------------------
 
+    fn no_native(&mut self, span: Span, ns: &str, member: &str) {
+        let wanted = format!("{ns}::{member}");
+        let hint = if ns == "console" {
+            " (did you mean `log.info`?)".to_owned()
+        } else {
+            let names: Vec<&str> = self
+                .natives
+                .functions()
+                .filter(|n| callable(n))
+                .map(|n| n.name.as_str())
+                .collect();
+            meant(&wanted, names).replace("::", ".")
+        };
+        self.err(span, format!("no native `{ns}.{member}`{hint}"));
+    }
+
     fn compile(mut self, class: &Class<'_>) -> Compiled {
+        self.declare_items();
         let class_name = self.src.class_name.to_owned();
         match &class.id {
             Some(id) if id.name.as_str() == class_name => {}
@@ -396,6 +853,7 @@ impl<'a> Cx<'a> {
                         self.err(property.span, format!("field `{name}` is declared twice"));
                         continue;
                     }
+                    self.fields.push(name.clone());
                     declared.push(DeclaredField {
                         name: name.clone(),
                         ty: field.ty.to_string(),
@@ -429,6 +887,9 @@ impl<'a> Cx<'a> {
             };
             if let Some(to) = field.replicate {
                 self.modb.replicate_variable(variable, to);
+            }
+            if field.dont_save {
+                self.modb.leave_out_of_saves(variable);
             }
             if let Some((method, span)) = field.on_change {
                 watched.push((variable, method, span));
@@ -483,6 +944,8 @@ impl<'a> Cx<'a> {
                             let remote = self.remote(&name, &method.decorators, &params, &ret);
                             let sig = MethodSig {
                                 handle,
+                                name: name.clone(),
+                                span: method.key.span(),
                                 params,
                                 ret,
                                 is_async,
@@ -519,7 +982,8 @@ impl<'a> Cx<'a> {
             }
         }
 
-        // Lower each method.
+        // Lower the functions outside the class, then each method.
+        self.lower_functions();
         for (function, name) in &methods {
             let sig = self.methods[name].clone();
             self.lower_method(function, name, &sig);
@@ -530,6 +994,7 @@ impl<'a> Cx<'a> {
                 module: None,
                 diagnostics: self.diagnostics,
                 schema,
+                imports: Vec::new(),
             };
         }
         let schema = schema.expect("reconciled when there are no errors");
@@ -540,6 +1005,7 @@ impl<'a> Cx<'a> {
                 module: Some(module),
                 diagnostics: self.diagnostics,
                 schema: Some(schema),
+                imports: Vec::new(),
             },
             Err(error) => {
                 self.diagnostics
@@ -548,6 +1014,7 @@ impl<'a> Cx<'a> {
                     module: None,
                     diagnostics: self.diagnostics,
                     schema: Some(schema),
+                    imports: Vec::new(),
                 }
             }
         }
@@ -697,11 +1164,7 @@ impl<'a> Cx<'a> {
                     || sig.ret != Type::Unit
                     || sig.is_async && name == "migrate"
                 {
-                    self.diagnostics.push(Diagnostic::error(
-                        format!("`{name}` must be declared `{text}`"),
-                        0,
-                        0,
-                    ));
+                    self.err(sig.span, format!("`{name}` must be declared `{text}`"));
                 }
             }
         }
@@ -718,8 +1181,16 @@ impl<'a> Cx<'a> {
         };
         let name = key.name.as_str().to_owned();
         let (mut renamed_from, mut replicate, mut on_change) = (None, None, None);
+        let mut dont_save = false;
         for decorator in &property.decorators {
+            // The one decorator that is written without a call.
+            if matches!(&decorator.expression, Expression::Identifier(id) if id.name == "dontSave")
+            {
+                dont_save = true;
+                continue;
+            }
             match decorator_call(&decorator.expression) {
+                Some(("dontSave", None)) => dont_save = true,
                 Some(("renamedFrom", Some(old))) => renamed_from = Some(old),
                 Some(("replicated", None)) => replicate = Some(ReplicateTo::Everyone),
                 Some(("replicated", Some(to))) if to == "everyone" => {
@@ -732,7 +1203,7 @@ impl<'a> Cx<'a> {
                 _ => self.err(
                     decorator.span,
                     "a field may have the decorators `@renamedFrom(\"oldName\")`, `@replicated()`, \
-                     `@replicated(\"owner\")` and `@onChange(\"method\")`",
+                     `@replicated(\"owner\")`, `@dontSave` and `@onChange(\"method\")`",
                 ),
             }
         }
@@ -743,7 +1214,10 @@ impl<'a> Cx<'a> {
         let (default, inferred) = match &property.value {
             Some(value) => {
                 let (constant, ty) = self.const_value(value, annotated.as_ref())?;
-                (Some(constant), Some(ty))
+                // An empty array or map is what a field starts as anyway.
+                let empty = matches!(&constant, Constant::List { items, .. } if items.is_empty())
+                    || matches!(&constant, Constant::Map { entries, .. } if entries.is_empty());
+                ((!empty).then_some(constant), Some(ty))
             }
             None => (None, None),
         };
@@ -781,6 +1255,7 @@ impl<'a> Cx<'a> {
             default,
             renamed_from,
             replicate,
+            dont_save,
             on_change,
         })
     }
@@ -943,6 +1418,13 @@ impl<'a> Cx<'a> {
                 self.err(expr.span(), "a field initializer must be a literal");
                 None
             }
+            Expression::Identifier(id) if self.constant_named(id.name.as_str()).is_some() => {
+                let constant = self.constant_named(id.name.as_str())?;
+                let ty = constant.ty();
+                Some((constant, ty))
+            }
+            Expression::ArrayExpression(array) => self.const_array(array, expected),
+            Expression::NewExpression(new) => self.const_map(new, expected),
             Expression::CallExpression(call) => {
                 let Expression::StaticMemberExpression(member) = &call.callee else {
                     self.err(expr.span(), "a field initializer must be a literal");
@@ -998,6 +1480,144 @@ impl<'a> Cx<'a> {
         }
     }
 
+    fn const_item(
+        &mut self,
+        expr: &Expression<'_>,
+        expected: &mut Option<Type>,
+    ) -> Option<Constant> {
+        let (constant, ty) = self.const_value(expr, expected.as_ref())?;
+        match expected {
+            Some(expected) if *expected != ty => {
+                self.mismatch(expr.span(), expected, &ty);
+                None
+            }
+            Some(_) => Some(constant),
+            None => {
+                *expected = Some(ty);
+                Some(constant)
+            }
+        }
+    }
+
+    fn const_array(
+        &mut self,
+        array: &ArrayExpression<'_>,
+        expected: Option<&Type>,
+    ) -> Option<(Constant, Type)> {
+        let mut items = Vec::new();
+        for element in &array.elements {
+            let Some(item) = element.as_expression() else {
+                self.err(element.span(), "a constant array lists its elements");
+                return None;
+            };
+            items.push(item);
+        }
+        if let Some(Type::Tuple(types)) = expected {
+            if types.len() == items.len() {
+                let mut parts = Vec::new();
+                for (item, ty) in items.iter().zip(types) {
+                    parts.push(self.const_item(item, &mut Some(ty.clone()))?);
+                }
+                return Some((Constant::Tuple(parts), Type::Tuple(types.clone())));
+            }
+        }
+        let mut element = match expected {
+            Some(Type::List(element)) => Some((**element).clone()),
+            _ => collections::fraction_among(&items).then_some(Type::Float),
+        };
+        let mut parts = Vec::new();
+        for item in items {
+            parts.push(self.const_item(item, &mut element)?);
+        }
+        let Some(element) = element else {
+            self.err(array.span, "an empty array needs a type: `int[] = []`");
+            return None;
+        };
+        let ty = Type::list(element.clone());
+        Some((
+            Constant::List {
+                element,
+                items: parts,
+            },
+            ty,
+        ))
+    }
+
+    fn const_map(
+        &mut self,
+        new: &NewExpression<'_>,
+        expected: Option<&Type>,
+    ) -> Option<(Constant, Type)> {
+        let fail = "a constant map is `new Map<K, V>()` or `new Map([[key, value], ..])`";
+        if !matches!(&new.callee, Expression::Identifier(i) if i.name == "Map") {
+            self.err(new.span, "a field initializer must be a literal");
+            return None;
+        }
+        let (mut key, mut value) = match (&new.type_arguments, expected) {
+            (Some(arguments), _) => {
+                let names: Vec<_> = arguments.params.iter().collect();
+                let [key, value] = names[..] else {
+                    self.err(new.span, "`Map` takes a key and a value type");
+                    return None;
+                };
+                (
+                    Some(self.resolve_type(key)?),
+                    Some(self.resolve_type(value)?),
+                )
+            }
+            (None, Some(Type::Map(key, value))) => (Some((**key).clone()), Some((**value).clone())),
+            (None, _) => (None, None),
+        };
+        let mut entries = Vec::new();
+        match new.arguments.as_slice() {
+            [] => {}
+            [Argument::ArrayExpression(array)] => {
+                for element in &array.elements {
+                    let pair = match element {
+                        ArrayExpressionElement::ArrayExpression(pair)
+                            if pair.elements.len() == 2 =>
+                        {
+                            pair.elements[0]
+                                .as_expression()
+                                .zip(pair.elements[1].as_expression())
+                        }
+                        _ => None,
+                    };
+                    let Some((k, v)) = pair else {
+                        self.err(element.span(), fail);
+                        return None;
+                    };
+                    let k = self.const_item(k, &mut key)?;
+                    entries.push((k, self.const_item(v, &mut value)?));
+                }
+            }
+            _ => {
+                self.err(new.span, fail);
+                return None;
+            }
+        }
+        let (Some(key), Some(value)) = (key, value) else {
+            self.err(
+                new.span,
+                "an empty map needs types: `new Map<string, int>()`",
+            );
+            return None;
+        };
+        if !key.is_key() {
+            self.err(new.span, "a map key must be boolean, int or string");
+            return None;
+        }
+        let ty = Type::map(key.clone(), value.clone());
+        Some((
+            Constant::Map {
+                key,
+                value,
+                entries,
+            },
+            ty,
+        ))
+    }
+
     // ---- methods ---------------------------------------------------------------------
 
     fn lower_method(&mut self, function: &Function<'_>, name: &str, sig: &MethodSig) {
@@ -1008,6 +1628,9 @@ impl<'a> Cx<'a> {
         let mut f = Fx {
             b: self.modb.begin_function(sig.handle),
             is_async: sig.is_async,
+            outside: sig.name.contains("::"),
+            shared: HashMap::new(),
+            names: HashSet::new(),
         };
         if let Some((runs_on, reliable)) = sig.remote {
             let opened = (self.modb).open_remote(&mut f.b, sig.handle, runs_on, reliable);
@@ -1020,6 +1643,10 @@ impl<'a> Cx<'a> {
                 continue;
             };
             let reg = f.b.param_reg(index);
+            if is_collection(ty) {
+                f.shared.insert(reg, "this one is a parameter");
+            }
+            f.names.insert(id.name.as_str().to_owned());
             f.b.bind_local(id.name.as_str().to_owned(), reg, ty.clone(), true);
         }
         for statement in &body.statements {
@@ -1059,8 +1686,13 @@ impl<'a> Cx<'a> {
     }
 
     fn at(&mut self, f: &mut Fx, span: Span) {
-        let (line, column) = self.lines.position(self.src.source, span.start);
-        f.b.set_loc(SourceLoc::at(self.src.file, line, column));
+        let (line, column) = self.lines.position(self.text, span.start);
+        let file = if self.file.is_empty() {
+            self.src.file
+        } else {
+            &self.file
+        };
+        f.b.set_loc(SourceLoc::at(file, line, column));
     }
 
     fn emit(&mut self, f: &mut Fx, instr: Instr) -> usize {
@@ -1207,10 +1839,10 @@ impl<'a> Cx<'a> {
             },
             Statement::DoWhileStatement(s) => self.unsupported(s.span, "`do ... while`"),
             Statement::ForInStatement(s) => self.unsupported(s.span, "`for ... in`"),
-            Statement::ForOfStatement(s) => self.unsupported(s.span, "`for ... of`"),
-            Statement::SwitchStatement(s) => self.unsupported(s.span, "`switch`"),
-            Statement::TryStatement(s) => self.unsupported(s.span, "`try`"),
-            Statement::ThrowStatement(s) => self.unsupported(s.span, "`throw`"),
+            Statement::ForOfStatement(s) => self.for_of(f, s),
+            Statement::SwitchStatement(s) => self.err(s.span, "`switch` is not supported in script classes: use `if` and `else if`"),
+            Statement::TryStatement(s) => self.err(s.span, "`try` is not supported in script classes: check before doing what could fail, such as with `map.has(key)`"),
+            Statement::ThrowStatement(s) => self.err(s.span, "`throw` is not supported in script classes: report with `log.error(..)` and `return`"),
             Statement::LabeledStatement(s) => self.unsupported(s.span, "labels"),
             other => self.unsupported(other.span(), "this statement"),
         }
@@ -1283,6 +1915,14 @@ impl<'a> Cx<'a> {
                     continue;
                 }
             };
+            if let Some(init) = &declarator.init {
+                self.stored_from(f, init);
+                if is_collection(&ty) && self.is_copy(init) {
+                    f.shared
+                        .insert(reg, "this one was copied from another variable or field");
+                }
+            }
+            f.names.insert(name.clone());
             f.b.bind_local(
                 name,
                 reg,
@@ -1349,11 +1989,42 @@ impl<'a> Cx<'a> {
             }
             Expression::Identifier(id) => match lookup(f, id.name.as_str()) {
                 Some(local) => Some((local.reg, local.ty)),
-                None => {
-                    self.err(id.span, format!("unknown name `{}`", id.name));
-                    None
-                }
+                None => match self.constant_named(id.name.as_str()) {
+                    Some(constant) => {
+                        let ty = constant.ty();
+                        Some(self.constant(f, constant, ty))
+                    }
+                    None => {
+                        self.unknown_name(f, id.span, id.name.as_str());
+                        None
+                    }
+                },
             },
+            Expression::ArrayExpression(a) => self.array_literal(f, a, expected),
+            Expression::NewExpression(n) => self.new_expression(f, n, expected),
+            Expression::TSNonNullExpression(n) => {
+                self.expression(f, &n.expression, expected, statement)
+            }
+            Expression::ComputedMemberExpression(member) => {
+                let base = self.place(f, &member.object)?;
+                let place = self.element_place(f, base, &member.expression, member.span)?;
+                Some(self.read(f, &place))
+            }
+            Expression::ArrowFunctionExpression(a) => {
+                self.err(a.span, "this expression is not supported: script classes have no arrow functions, so write a method or a `function` outside the class");
+                None
+            }
+            Expression::FunctionExpression(e) => {
+                self.err(
+                    e.span,
+                    "this expression is not supported: declare the `function` outside the class",
+                );
+                None
+            }
+            Expression::ObjectExpression(o) => {
+                self.err(o.span, "object literals are not supported in script classes: use fields, a `Map` or an array");
+                None
+            }
             Expression::ThisExpression(t) => {
                 self.err(
                     t.span,
@@ -1385,6 +2056,15 @@ impl<'a> Cx<'a> {
         }
     }
 
+    fn unknown_name(&mut self, f: &Fx, span: Span, name: &str) {
+        let hint = if self.fields.iter().any(|field| field == name) {
+            format!(" (did you mean `this.{name}`?)")
+        } else {
+            meant(name, f.names.iter().map(String::as_str))
+        };
+        self.err(span, format!("unknown name `{name}`{hint}"));
+    }
+
     fn constant(&mut self, f: &mut Fx, constant: Constant, ty: Type) -> Val {
         let loaded = self.modb.load_constant(&mut f.b, constant);
         match self.built(loaded) {
@@ -1401,6 +2081,9 @@ impl<'a> Cx<'a> {
     ) -> Option<Val> {
         let name = member.property.name.as_str();
         if matches!(member.object, Expression::ThisExpression(_)) {
+            if self.no_this(f, member.span) {
+                return None;
+            }
             if let Some((var, ty)) = self.this_field(name) {
                 let dst = self.load_var(f, var);
                 return Some((dst, ty));
@@ -1421,12 +2104,19 @@ impl<'a> Cx<'a> {
                     None
                 }
                 _ => {
-                    self.err(member.span, format!("the class has no field `{name}`"));
+                    let hint = meant(name, self.fields.iter().map(String::as_str));
+                    self.err(
+                        member.span,
+                        format!("the class has no field `{name}`{hint}"),
+                    );
                     None
                 }
             };
         }
         let (receiver, ty) = self.expression(f, &member.object, None, false)?;
+        if let Some(property) = self.collection_property(f, receiver, &ty, name, member.span) {
+            return property;
+        }
         let receiver_type = match &ty {
             Type::Component(t) | Type::Object(t) => t.clone(),
             other => {
@@ -1484,23 +2174,46 @@ impl<'a> Cx<'a> {
                 );
                 None
             }
+            Expression::Identifier(id)
+                if lookup(f, id.name.as_str()).is_none()
+                    && self.function_named(id.name.as_str()).is_some() =>
+            {
+                let sig = self.function_named(id.name.as_str())?;
+                self.call_sig(f, call.span, id.name.as_str(), sig, &args, false)
+            }
+            Expression::Identifier(id) => {
+                self.unknown_name(f, call.span, id.name.as_str());
+                None
+            }
             Expression::StaticMemberExpression(member) => {
                 let name = member.property.name.as_str();
+                if name == "from"
+                    && args.len() == 1
+                    && matches!(&member.object, Expression::Identifier(i) if i.name == "Array")
+                {
+                    return self.copy_of(f, args[0]);
+                }
                 // this.method(..): a call to a method of the class.
                 if matches!(member.object, Expression::ThisExpression(_)) {
                     return self.call_method(f, call.span, name, &args, false);
                 }
                 // ns.fn(..): a native; value.fn(..): a native with the value as receiver.
                 if let Expression::Identifier(ns) = &member.object {
-                    if lookup(f, ns.name.as_str()).is_none() {
+                    if lookup(f, ns.name.as_str()).is_none()
+                        && self.constant_named(ns.name.as_str()).is_none()
+                    {
                         let Some(native) = self.native(ns.name.as_str(), name) else {
-                            self.err(call.span, format!("no native `{}.{name}`", ns.name));
+                            self.no_native(call.span, ns.name.as_str(), name);
                             return None;
                         };
                         return self.call_native(f, call.span, &native, None, &args, statement);
                     }
                 }
-                let (receiver, ty) = self.expression(f, &member.object, None, false)?;
+                let place = self.place(f, &member.object)?;
+                if matches!(place.ty(), Type::List(_) | Type::Map(..)) {
+                    return self.collection_method(f, place, name, &args, call.span, statement);
+                }
+                let (receiver, ty) = self.read(f, &place);
                 let receiver_type = match &ty {
                     Type::Component(t) | Type::Object(t) => t.clone(),
                     other => {
@@ -1545,15 +2258,29 @@ impl<'a> Cx<'a> {
         args: &[&Expression<'_>],
         awaited: bool,
     ) -> Option<Val> {
+        if self.no_this(f, span) {
+            return None;
+        }
         let Some(sig) = self.methods.get(name).cloned() else {
-            self.err(span, format!("the class has no method `{name}`"));
+            let hint = meant(name, self.methods.keys().map(String::as_str));
+            self.err(span, format!("the class has no method `{name}`{hint}"));
             return None;
         };
+        self.call_sig(f, span, name, sig, args, awaited)
+    }
+
+    /// Call a method or a function.
+    fn call_sig(
+        &mut self,
+        f: &mut Fx,
+        span: Span,
+        name: &str,
+        sig: MethodSig,
+        args: &[&Expression<'_>],
+        awaited: bool,
+    ) -> Option<Val> {
         if sig.is_async && !awaited {
-            self.err(
-                span,
-                format!("`{name}` is async: call it as `await this.{name}(..)`"),
-            );
+            self.err(span, format!("`{name}` is async: call it with `await`"));
             return None;
         }
         if !sig.is_async && awaited {
@@ -1682,10 +2409,15 @@ impl<'a> Cx<'a> {
                 self.at(f, a.span);
                 self.call_method(f, call.span, member.property.name.as_str(), &args, true)
             }
+            Expression::Identifier(id) if self.function_named(id.name.as_str()).is_some() => {
+                let sig = self.function_named(id.name.as_str())?;
+                self.at(f, a.span);
+                self.call_sig(f, call.span, id.name.as_str(), sig, &args, true)
+            }
             _ => {
                 self.err(
                     a.span,
-                    "only `await wait(seconds)` and `await this.method()` are supported",
+                    "only `await wait(seconds)`, `await this.method()` and an `async` function can be awaited",
                 );
                 None
             }
@@ -1823,6 +2555,8 @@ impl<'a> Cx<'a> {
                     crate::declarations::ts_type(&right.1),
                     if left.1.is_numeric() && right.1.is_numeric() {
                         ": convert one with `x as number` or `x as int`"
+                    } else if left.1 == Type::Str || right.1 == Type::Str {
+                        ": convert the other with `x as string`"
                     } else {
                         ""
                     }
@@ -1861,8 +2595,7 @@ impl<'a> Cx<'a> {
 
     fn logical(&mut self, f: &mut Fx, l: &oxc_ast::ast::LogicalExpression<'_>) -> Option<Val> {
         if l.operator == LogicalOperator::Coalesce {
-            self.unsupported(l.span, "`??`");
-            return None;
+            return self.coalesce(f, &l.left, &l.right, l.span);
         }
         let left = self.boolean(f, &l.left)?;
         let result = self.new_reg(f, Type::Bool);
@@ -1973,6 +2706,13 @@ impl<'a> Cx<'a> {
                     self.mismatch(a.right.span(), &current, &ty);
                     return None;
                 }
+                self.stored_from(f, &a.right);
+                if let Place::Local(local, ty) = &target {
+                    if is_collection(ty) && self.is_copy(&a.right) {
+                        f.shared
+                            .insert(*local, "this one was copied from another variable or field");
+                    }
+                }
                 (reg, ty)
             }
             op => {
@@ -1987,7 +2727,7 @@ impl<'a> Cx<'a> {
                         return None;
                     }
                 };
-                let old = self.read_target(f, &target);
+                let old = self.read(f, &target);
                 let right = self.expression(f, &a.right, Some(&current), false)?;
                 self.binary_op(f, a.span, bin, old, right)?
             }
@@ -1997,7 +2737,7 @@ impl<'a> Cx<'a> {
             return None;
         }
         self.at(f, a.span);
-        self.write_target(f, &target, value.0);
+        self.write(f, &target, value.0);
         Some(value)
     }
 
@@ -2008,7 +2748,7 @@ impl<'a> Cx<'a> {
             self.err(u.span, "`++` and `--` need a number");
             return None;
         }
-        let old = self.read_target(f, &target);
+        let old = self.read(f, &target);
         let one = match ty {
             Type::Int => self.constant(f, Constant::Int(1), Type::Int),
             _ => self.constant(f, Constant::Float(1.0), Type::Float),
@@ -2033,11 +2773,11 @@ impl<'a> Cx<'a> {
             );
             Some(keep)
         };
-        self.write_target(f, &target, new.0);
+        self.write(f, &target, new.0);
         Some((previous.unwrap_or(new.0), ty))
     }
 
-    fn target(&mut self, f: &mut Fx, target: &AssignmentTarget<'_>) -> Option<Target> {
+    fn target(&mut self, f: &mut Fx, target: &AssignmentTarget<'_>) -> Option<Place> {
         match target.as_simple_assignment_target() {
             Some(simple) => self.simple_target(f, simple),
             None => {
@@ -2047,17 +2787,17 @@ impl<'a> Cx<'a> {
         }
     }
 
-    fn simple_target(&mut self, f: &mut Fx, target: &SimpleAssignmentTarget<'_>) -> Option<Target> {
+    fn simple_target(&mut self, f: &mut Fx, target: &SimpleAssignmentTarget<'_>) -> Option<Place> {
         match target {
             SimpleAssignmentTarget::AssignmentTargetIdentifier(id) => {
                 match lookup(f, id.name.as_str()) {
-                    Some(local) if local.mutable => Some(Target::Local(local.reg, local.ty)),
+                    Some(local) if local.mutable => Some(Place::Local(local.reg, local.ty)),
                     Some(_) => {
                         self.err(id.span, format!("`{}` is a `const`", id.name));
                         None
                     }
                     None => {
-                        self.err(id.span, format!("unknown name `{}`", id.name));
+                        self.unknown_name(f, id.span, id.name.as_str());
                         None
                     }
                 }
@@ -2066,6 +2806,9 @@ impl<'a> Cx<'a> {
                 if matches!(member.object, Expression::ThisExpression(_)) =>
             {
                 let name = member.property.name.as_str();
+                if self.no_this(f, member.span) {
+                    return None;
+                }
                 if self.own_components.contains_key(name) {
                     self.err(
                         member.span,
@@ -2074,11 +2817,31 @@ impl<'a> Cx<'a> {
                     return None;
                 }
                 match self.modb.variable(name) {
-                    Some((var, ty)) => Some(Target::Field(var, ty.clone())),
+                    Some((var, ty)) => Some(Place::Field(var, ty.clone())),
                     None => {
-                        self.err(member.span, format!("the class has no field `{name}`"));
+                        let hint = meant(name, self.fields.iter().map(String::as_str));
+                        self.err(
+                            member.span,
+                            format!("the class has no field `{name}`{hint}"),
+                        );
                         None
                     }
+                }
+            }
+            SimpleAssignmentTarget::ComputedMemberExpression(member) => {
+                let base = self.place(f, &member.object)?;
+                if !self.may_change(f, &base, member.span) {
+                    return None;
+                }
+                match self.element_place(f, base, &member.expression, member.span)? {
+                    Place::Value(..) => {
+                        self.err(
+                            member.span,
+                            "an element of a tuple cannot be assigned: assign the whole tuple",
+                        );
+                        None
+                    }
+                    place => Some(place),
                 }
             }
             SimpleAssignmentTarget::StaticMemberExpression(member) => {
@@ -2091,36 +2854,26 @@ impl<'a> Cx<'a> {
             }
         }
     }
-
-    fn read_target(&mut self, f: &mut Fx, target: &Target) -> Val {
-        match target {
-            Target::Local(reg, ty) => (*reg, ty.clone()),
-            Target::Field(var, ty) => (self.load_var(f, *var), ty.clone()),
-        }
-    }
-
-    fn write_target(&mut self, f: &mut Fx, target: &Target, src: Reg) {
-        match target {
-            Target::Local(reg, _) => {
-                if *reg != src {
-                    self.emit(f, Instr::Move { dst: *reg, src });
-                }
-            }
-            Target::Field(var, _) => self.store_var(f, *var, src),
-        }
-    }
 }
 
-enum Target {
-    Local(Reg, Type),
-    Field(u32, Type),
-}
-
-impl Target {
-    fn ty(&self) -> &Type {
-        match self {
-            Self::Local(_, ty) | Self::Field(_, ty) => ty,
-        }
+/// The names a constant's initializer mentions.
+fn names_in<'e>(expr: &'e Expression<'_>) -> Vec<&'e str> {
+    match expr {
+        Expression::Identifier(id) => vec![id.name.as_str()],
+        Expression::ParenthesizedExpression(p) => names_in(&p.expression),
+        Expression::ArrayExpression(a) => a
+            .elements
+            .iter()
+            .filter_map(ArrayExpressionElement::as_expression)
+            .flat_map(names_in)
+            .collect(),
+        Expression::NewExpression(n) => n
+            .arguments
+            .iter()
+            .filter_map(Argument::as_expression)
+            .flat_map(names_in)
+            .collect(),
+        _ => Vec::new(),
     }
 }
 
