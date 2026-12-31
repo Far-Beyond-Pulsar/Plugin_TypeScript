@@ -7,16 +7,15 @@ description = "A TypeScript subset compiled to engine script modules (pulsar_scr
 [dependencies]
 pulsar_script_vm = { workspace = true }
 # One pinned parser; see the crate docs for why oxc.
-oxc_allocator = "=0.152.0"
-oxc_ast = "=0.152.0"
-oxc_parser = "=0.152.0"
-oxc_span = "=0.152.0"
-serde = { workspace = true, features = ["derive"] }
+oxc_allocator = { workspace = true }
+oxc_ast = { workspace = true }
+oxc_parser = { workspace = true }
+oxc_span = { workspace = true }
 serde_json = { workspace = true }
 
 [dev-dependencies]
 pulsar_script_math = { workspace = true }
-pulsar_script_conformance = { path = "../../../../crates/core/pulsar_script_conformance" }
+pulsar_script_conformance = { workspace = true }
 pulsar_scenedb = { workspace = true }
 tempfile = { workspace = true }
 pulsar_script_runtime = { workspace = true }

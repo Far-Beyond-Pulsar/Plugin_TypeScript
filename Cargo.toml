@@ -25,7 +25,7 @@ pulsar-config = { workspace = true }
 pulsar_install_layout = { workspace = true }
 # The managed install verifies a pinned digest, then unpacks the npm tarballs.
 sha2 = { workspace = true }
-flate2 = "1"
+flate2 = { workspace = true }
 anyhow = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }
