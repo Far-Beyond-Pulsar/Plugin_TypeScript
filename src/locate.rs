@@ -108,7 +108,7 @@ fn server_file_names() -> &'static [&'static str] {
 }
 
 // Real machine paths (PATH, the person's Node install), outside any project.
-#[allow(clippy::disallowed_methods)]
+#[expect(clippy::disallowed_methods)]
 fn first_file(dirs: impl IntoIterator<Item = PathBuf>, names: &[&str]) -> Option<PathBuf> {
     dirs.into_iter().find_map(|dir| {
         names
@@ -165,7 +165,7 @@ fn is_js(path: &Path) -> bool {
 /// The entry point of a package directory: its `package.json`'s `bin`, else
 /// `lib/cli.mjs`.
 // Real machine paths: the person's Node packages, outside any project.
-#[allow(clippy::disallowed_methods)]
+#[expect(clippy::disallowed_methods)]
 pub(crate) fn package_entry(package_dir: &Path) -> Option<PathBuf> {
     if let Ok(text) = std::fs::read_to_string(package_dir.join("package.json")) {
         if let Ok(json) = serde_json::from_str::<serde_json::Value>(&text) {
@@ -211,7 +211,7 @@ fn normalize(path: &Path) -> PathBuf {
 
 /// Resolve a located file (a shim, a link, a script, an entry) to how it runs.
 // Real machine paths: the person's Node packages, outside any project.
-#[allow(clippy::disallowed_methods)]
+#[expect(clippy::disallowed_methods)]
 fn resolve(file: &Path) -> Resolved {
     if is_js(file) {
         return Resolved::Entry(file.to_path_buf());
@@ -301,7 +301,7 @@ fn command_for(
 
 /// Find the server and say how to launch it.
 // Real machine paths: the project's node_modules, PATH, the person's setting.
-#[allow(clippy::disallowed_methods)]
+#[expect(clippy::disallowed_methods)]
 pub(crate) fn locate_with(
     surroundings: &Surroundings,
     project_root: &Path,

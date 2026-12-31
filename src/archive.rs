@@ -23,7 +23,7 @@ struct Entry {
 /// Unpack `tgz` into `dest`, dropping the first path component of every entry
 /// (npm's `package/`).
 // A real machine path: the engine's tools directory, outside any project.
-#[allow(clippy::disallowed_methods)]
+#[expect(clippy::disallowed_methods)]
 pub(crate) fn extract_tgz(tgz: &[u8], dest: &Path) -> Result<()> {
     let mut tar = Vec::new();
     flate2::read::GzDecoder::new(tgz)
