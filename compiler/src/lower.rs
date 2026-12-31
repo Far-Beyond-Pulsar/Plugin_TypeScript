@@ -1146,12 +1146,18 @@ impl<'a, 'p> Cx<'a, 'p> {
         }
     }
 
-    /// `begin_play()`, `tick(dt: number)`, `end_play()` and `migrate(from: int)` have fixed signatures.
+    /// `begin_play()`, `tick(dt: number)`, `end_play()`, `on_return(awaySeconds: number)` and
+    /// `migrate(from: int)` have fixed signatures.
     fn check_lifecycle(&mut self) {
         let expect = [
             ("begin_play", vec![], "begin_play(): void"),
             ("end_play", vec![], "end_play(): void"),
             ("tick", vec![Type::Float], "tick(delta: number): void"),
+            (
+                "on_return",
+                vec![Type::Float],
+                "on_return(awaySeconds: number): void",
+            ),
             (
                 "migrate",
                 vec![Type::Int],
@@ -1293,7 +1299,7 @@ impl<'a, 'p> Cx<'a, 'p> {
             self.err(last, "`@unreliable()` is for a method with `@runsOn`");
             return None;
         };
-        let engine_calls = ["begin_play", "end_play", "tick", "migrate"];
+        let engine_calls = ["begin_play", "end_play", "tick", "on_return", "migrate"];
         let problem = if engine_calls.contains(&name) {
             Some("the engine runs it on every machine".to_owned())
         } else if *ret != Type::Unit {
