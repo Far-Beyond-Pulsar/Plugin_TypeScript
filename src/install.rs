@@ -131,7 +131,7 @@ fn tsserver_in(dir: &Path) -> PathBuf {
 
 /// Whether `dir` holds a complete install.
 // A real machine path: the engine's tools directory, outside any project.
-#[allow(clippy::disallowed_methods)]
+#[expect(clippy::disallowed_methods)]
 fn is_complete(dir: &Path) -> bool {
     entry_in(dir).is_file() && tsserver_in(dir).is_file()
 }
@@ -144,7 +144,7 @@ pub(crate) fn managed_entry() -> Option<PathBuf> {
 
 /// A `Command` for a helper process that must not flash a console window.
 pub(crate) fn quiet_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
-    #[allow(unused_mut)]
+    #[expect(unused_mut)]
     let mut command = Command::new(program);
     #[cfg(windows)]
     {
@@ -172,14 +172,14 @@ pub(crate) fn describe() -> String {
 pub(crate) static INSTALLER: ServerInstaller = ServerInstaller {
     label: "Install typescript-language-server",
     describe,
-    install: install,
+    install,
 };
 
 /// Download every pin with `fetch` (url, destination file), verify, and
 /// install into `dest`. `fetch` is the network: injected so the verification
 /// and the unpacking are tested without one.
 // A real machine path: the engine's tools directory, outside any project.
-#[allow(clippy::disallowed_methods)]
+#[expect(clippy::disallowed_methods)]
 pub(crate) fn install_pins(
     pins: &[Pin],
     dest: &Path,
@@ -264,7 +264,7 @@ fn install(ctx: &InstallContext) -> Result<(), LocateError> {
 /// system `curl` or PowerShell, #1940). The transport is not
 /// trusted: the caller checks the digest.
 // The engine's tools directory, outside any project.
-#[allow(clippy::disallowed_methods)]
+#[expect(clippy::disallowed_methods)]
 fn download(url: &str, dest: &Path) -> Result<(), String> {
     let bytes = pulsar_download::fetch(url)?;
     std::fs::write(dest, bytes).map_err(|e| format!("could not write {}: {e}", dest.display()))
