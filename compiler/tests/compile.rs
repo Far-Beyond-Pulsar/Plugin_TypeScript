@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use pulsar_scenedb::World;
+use pulsar_script_runtime::{EntityName, ScriptRuntime};
 use pulsar_script_ts::{
     compile_class, declarations, ClassSchema, ClassSource, Compiled, DeclaredField,
 };
@@ -562,8 +563,38 @@ fn lifecycle_methods_have_fixed_signatures() {
         errors("export default class Test { begin_play(x: int): void {} }")[0]
             .contains("`begin_play` must be declared")
     );
+    assert!(
+        errors("export default class Test { on_return(): void {} }")[0]
+            .contains("`on_return` must be declared `on_return(awaySeconds: number): void`")
+    );
     // The right shapes compile.
-    module("export default class Test { begin_play(): void {} tick(delta: number): void {} end_play(): void {} migrate(from: int): void {} }");
+    module("export default class Test { begin_play(): void {} tick(delta: number): void {} end_play(): void {} on_return(awaySeconds: number): void {} migrate(from: int): void {} }");
+}
+
+#[test]
+fn on_return_gets_the_seconds_an_instance_was_away() {
+    let module = module(
+        "export default class Test {
+            begins: int = 0;
+            away: number = 0;
+            begin_play(): void { this.begins += 1; }
+            on_return(awaySeconds: number): void { this.away = awaySeconds; }
+        }",
+    );
+    let project = tempfile::tempdir().expect("a folder");
+    let mut runtime = ScriptRuntime::new(project.path().to_path_buf());
+    let mut world = World::new();
+    runtime.load_class(module).expect("it links");
+    runtime.spawn("a", "Test", None, &[]).expect("new");
+    assert!(runtime.dispatch_pending_begin_play(&mut world).is_empty());
+    let nothing = |_| EntityName::Nothing;
+    let away = runtime.put_away("a", &nothing).expect("idle");
+    runtime.spawn("a", "Test", None, &[]).expect("new");
+    runtime.come_back("a", &away, &|_| None).expect("it fits");
+    assert!(runtime.dispatch_pending_begin_play(&mut world).is_empty());
+    runtime.on_return("a", 12.5, &mut world).expect("it runs");
+    assert_eq!(runtime.variable("a", "begins"), Some(&int(1)));
+    assert_eq!(runtime.variable("a", "away"), Some(&float(12.5)));
 }
 
 #[test]
