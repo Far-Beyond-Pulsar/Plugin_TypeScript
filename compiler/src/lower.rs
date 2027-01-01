@@ -152,6 +152,12 @@ pub fn check_module(
     compiled.diagnostics
 }
 
+/// Runs one step of a walk over the tree, on a new piece of stack when little is
+/// left.
+fn deeper<T>(step: impl FnOnce() -> T) -> T {
+    stacker::maybe_grow(256 << 10, 4 << 20, step)
+}
+
 /// Compile a class that may import files of the project.
 pub fn compile_class_with(
     src: &ClassSource<'_>,
@@ -162,16 +168,12 @@ pub fn compile_class_with(
     let texts = modules::reachable(src.source, sources);
     let imports: Vec<String> = texts.keys().cloned().collect();
     let allocator = Allocator::default();
-    let parsed = Parser::new(&allocator, src.source, SourceType::ts()).parse();
+    let (parsed, errors) = modules::parse(&allocator, src.source);
     let lines = LineIndex::new(src.source);
     let mut cx = Cx::new(src, natives, lines);
 
-    for error in parsed.diagnostics.errors() {
-        let (offset, len) = error
-            .labels
-            .first()
-            .map_or((0, 0), |label| (label.offset(), label.len()));
-        cx.err(Span::new(offset, offset + len), error.message.to_string());
+    for (message, start, end) in errors {
+        cx.err(Span::new(start, end), message);
     }
     if !cx.diagnostics.is_empty() {
         return Compiled::failed(cx.diagnostics, imports);
@@ -195,7 +197,7 @@ pub fn compile_class_with(
         cx.collect_module(path, text, &program.body);
     }
     cx.enter("", src.source);
-    let Some(class) = cx.find_class(&parsed.program.body, sources.dir) else {
+    let Some(class) = cx.find_class(&parsed.body, sources.dir) else {
         return Compiled::failed(cx.diagnostics, imports);
     };
     let mut compiled = cx.compile(class);
@@ -536,6 +538,10 @@ impl<'a, 'p> Cx<'a, 'p> {
     /// The value of the constant `name` of the file at `path`, working it out
     /// the first time.
     fn evaluate(&mut self, path: &str, name: &str, seen: &mut HashSet<(String, String)>) {
+        deeper(|| self.evaluate_here(path, name, seen))
+    }
+
+    fn evaluate_here(&mut self, path: &str, name: &str, seen: &mut HashSet<(String, String)>) {
         if self
             .scopes
             .get(path)
@@ -665,6 +671,10 @@ impl<'a, 'p> Cx<'a, 'p> {
     // ---- types ---------------------------------------------------------------
 
     fn resolve_type(&mut self, ty: &TSType<'_>) -> Option<Type> {
+        deeper(|| self.resolve_type_here(ty))
+    }
+
+    fn resolve_type_here(&mut self, ty: &TSType<'_>) -> Option<Type> {
         let span = ty.span();
         match ty {
             TSType::TSNumberKeyword(_) => Some(Type::Float),
@@ -1767,6 +1777,10 @@ impl<'a, 'p> Cx<'a, 'p> {
     // ---- statements ----------------------------------------------------------------------
 
     fn statement(&mut self, f: &mut Fx, statement: &Statement<'_>) {
+        deeper(|| self.statement_here(f, statement))
+    }
+
+    fn statement_here(&mut self, f: &mut Fx, statement: &Statement<'_>) {
         self.at(f, statement.span());
         match statement {
             Statement::EmptyStatement(_) => {}
@@ -2021,6 +2035,16 @@ impl<'a, 'p> Cx<'a, 'p> {
     /// Lower `expr`. `expected` steers numeric literals (an integer literal is a
     /// `number` where one is expected). `statement`: the value is unused.
     fn expression(
+        &mut self,
+        f: &mut Fx,
+        expr: &Expression<'_>,
+        expected: Option<&Type>,
+        statement: bool,
+    ) -> Option<Val> {
+        deeper(|| self.expression_here(f, expr, expected, statement))
+    }
+
+    fn expression_here(
         &mut self,
         f: &mut Fx,
         expr: &Expression<'_>,

@@ -78,9 +78,8 @@ pub(super) fn reachable(source: &str, sources: &Sources<'_>) -> BTreeMap<String,
 
 fn imported(source: &str) -> Vec<String> {
     let allocator = Allocator::default();
-    let parsed = Parser::new(&allocator, source, SourceType::ts()).parse();
-    parsed
-        .program
+    let (program, _) = parse(&allocator, source);
+    program
         .body
         .iter()
         .filter_map(|statement| match statement {
@@ -190,11 +189,64 @@ impl<'p> Items<'p> {
     }
 }
 
+/// The deepest brackets read.
+const MAX_NESTING: usize = 256;
+
+/// Where `text` opens a bracket nested deeper than [`MAX_NESTING`]. Brackets in
+/// comments and strings do not count.
+fn too_deep(text: &str) -> Option<u32> {
+    let bytes = text.as_bytes();
+    let (mut at, mut depth) = (0, 0usize);
+    while at < bytes.len() {
+        let next = bytes.get(at + 1).copied();
+        match bytes[at] {
+            b'/' if next == Some(b'/') => {
+                while at < bytes.len() && bytes[at] != b'\n' {
+                    at += 1;
+                }
+            }
+            b'/' if next == Some(b'*') => {
+                at += 2;
+                while at < bytes.len() && !bytes[at..].starts_with(b"*/") {
+                    at += 1;
+                }
+                at += 1;
+            }
+            quote @ (b'\'' | b'"' | b'`') => {
+                at += 1;
+                // A quote alone, as in a pattern, ends with its line.
+                while at < bytes.len() && bytes[at] != quote {
+                    if bytes[at] == b'\n' && quote != b'`' {
+                        break;
+                    }
+                    at += 1 + usize::from(bytes[at] == b'\\');
+                }
+            }
+            b'(' | b'[' | b'{' => {
+                depth += 1;
+                if depth > MAX_NESTING {
+                    return Some(u32::try_from(at).unwrap_or(u32::MAX));
+                }
+            }
+            b')' | b']' | b'}' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        at += 1;
+    }
+    None
+}
+
 /// Parse `text`, which must outlive the tree, into `allocator`.
 pub(super) fn parse<'p>(
     allocator: &'p Allocator,
     text: &'p str,
 ) -> (Program<'p>, Vec<(String, u32, u32)>) {
+    // The parser calls itself for every bracket and has no limit of its own.
+    if let Some(at) = too_deep(text) {
+        let parsed = Parser::new(allocator, "", SourceType::ts()).parse();
+        let why = format!("brackets nest more than {MAX_NESTING} deep");
+        return (parsed.program, vec![(why, at, at + 1)]);
+    }
     let parsed = Parser::new(allocator, text, SourceType::ts()).parse();
     let errors = parsed
         .diagnostics

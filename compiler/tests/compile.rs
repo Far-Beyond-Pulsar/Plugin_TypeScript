@@ -1077,3 +1077,38 @@ fn types_and_constants_that_double_at_each_name_are_refused() {
         "{said:?}"
     );
 }
+
+#[test]
+fn brackets_nested_without_end_are_refused_not_parsed() {
+    let source = format!(
+        "class A {{ f: int = {}1{}; }}",
+        "(".repeat(100_000),
+        ")".repeat(100_000)
+    );
+    let said = errors(&source);
+    assert!(said.iter().any(|m| m.contains("nest")), "{said:?}");
+}
+
+#[test]
+fn long_chains_do_not_use_up_the_stack() {
+    let mut names = String::new();
+    for n in 0..2_000 {
+        names += &format!("const c{n}: int = c{};\ntype A{n} = A{};\n", n + 1, n + 1);
+    }
+    names += "const c2000: int = 1;\ntype A2000 = int;\n";
+    let class = "export default class A { a: A0 = c0; beginPlay(): void {} }";
+    let sum = format!(
+        "export default class A {{ a: int = {}; beginPlay(): void {{}} }}",
+        vec!["1"; 20_000].join("+")
+    );
+    // What a thread of the editor has.
+    std::thread::Builder::new()
+        .stack_size(2 << 20)
+        .spawn(move || {
+            compile(&(names + class));
+            compile(&sum);
+        })
+        .expect("a thread")
+        .join()
+        .expect("no overflow");
+}
