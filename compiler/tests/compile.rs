@@ -1054,3 +1054,26 @@ fn mistakes_are_named_with_a_likely_fix() {
         );
     }
 }
+
+#[test]
+fn types_and_constants_that_double_at_each_name_are_refused() {
+    let mut types = String::from("type A0 = [int, int];\n");
+    let mut constants = String::from("const a0 = [1, 1];\n");
+    for n in 1..60 {
+        let last = n - 1;
+        types.push_str(&format!("type A{n} = [A{last}, A{last}];\n"));
+        constants.push_str(&format!("const a{n} = [a{last}, a{last}];\n"));
+    }
+    let method = "export default class Test { take(value: A59): void {} }";
+    let said = errors(&format!("{types}{method}"));
+    assert!(
+        said.iter().any(|e| e.contains("too many values")),
+        "{said:?}"
+    );
+    let field = "export default class Test { field = a59; }";
+    let said = errors(&format!("{constants}{field}"));
+    assert!(
+        said.iter().any(|e| e.contains("too many values")),
+        "{said:?}"
+    );
+}
