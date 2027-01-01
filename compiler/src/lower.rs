@@ -38,6 +38,37 @@ use pulsar_script_vm::{ClassSchema, DeclaredField, TypeRegistry as Types};
 
 /// The variable the engine fills with this object's first component of a class
 /// (`pulsar_game::scripting::bind_class_slots`), as a Blueprint names it.
+/// Values a tuple type or a constant may hold, those inside it counted. Each
+/// alias or constant can name the one before it twice, which doubles it.
+const MAX_PARTS: usize = 4096;
+
+fn type_parts(ty: &Type) -> usize {
+    match ty {
+        Type::Tuple(items) => items.iter().map(type_parts).sum::<usize>() + 1,
+        Type::List(element) => type_parts(element) + 1,
+        Type::Map(_, value) => type_parts(value) + 2,
+        _ => 1,
+    }
+}
+
+/// [`type_parts`] of a constant; a long string counts for several.
+fn constant_parts(constant: &Constant) -> usize {
+    match constant {
+        Constant::Tuple(items) | Constant::List { items, .. } => {
+            items.iter().map(constant_parts).sum::<usize>() + 1
+        }
+        Constant::Map { entries, .. } => {
+            entries
+                .iter()
+                .map(|(key, value)| constant_parts(key) + constant_parts(value))
+                .sum::<usize>()
+                + 1
+        }
+        Constant::Str(text) => text.len() / 256 + 1,
+        _ => 1,
+    }
+}
+
 const OWN_COMPONENT_PREFIX: &str = "__component:";
 
 /// A class to compile.
@@ -650,7 +681,12 @@ impl<'a, 'p> Cx<'a, 'p> {
                 for element in &tuple.element_types {
                     items.push(self.resolve_type(element.to_ts_type())?);
                 }
-                Some(Type::Tuple(items))
+                let tuple = Type::Tuple(items);
+                if type_parts(&tuple) > MAX_PARTS {
+                    self.err(span, "this type holds too many values");
+                    return None;
+                }
+                Some(tuple)
             }
             TSType::TSTypeReference(reference) => {
                 let TSTypeName::IdentifierReference(name) = &reference.type_name else {
@@ -1400,6 +1436,19 @@ impl<'a, 'p> Cx<'a, 'p> {
 
     /// A field initializer: a literal, or `T.new_(numbers..)` of a value type.
     fn const_value(
+        &mut self,
+        expr: &Expression<'_>,
+        expected: Option<&Type>,
+    ) -> Option<(Constant, Type)> {
+        let (constant, ty) = self.const_value_unbounded(expr, expected)?;
+        if constant_parts(&constant) > MAX_PARTS {
+            self.err(expr.span(), "this constant holds too many values");
+            return None;
+        }
+        Some((constant, ty))
+    }
+
+    fn const_value_unbounded(
         &mut self,
         expr: &Expression<'_>,
         expected: Option<&Type>,
