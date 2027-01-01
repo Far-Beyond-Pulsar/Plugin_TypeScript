@@ -46,8 +46,7 @@ pub static SPEC: LanguageServerSpec = LanguageServerSpec {
     client_capabilities: || Value::Null,
     hooks: ServerHooks {
         progress,
-        notification: |_, _| None,
-        quick_fixes: |_, _| Vec::new(),
+        ..ServerHooks::DEFAULT
     },
     // Ready when the project has loaded: the server's own work-done progress.
     readiness: ReadinessRule::AllProgressEnded,
