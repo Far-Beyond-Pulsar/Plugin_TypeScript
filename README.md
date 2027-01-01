@@ -1,11 +1,25 @@
-# Plugin_TypeScript
+# TypeScript
 
-TypeScript as a scripting language for Pulsar: a class written in `class.ts` compiles to an engine script module.
+Write game classes in TypeScript. They load, run and hot-reload like Blueprint classes.
 
-`pulsar.typescript` ("TypeScript") is a plugin of
-[Pulsar-Native](https://github.com/Far-Beyond-Pulsar/Pulsar-Native), which
-vendors this repository as a git submodule at `plugins/vendor/typescript`. A
-project turns it on or off in its `Pulsar.toml` (`[plugins]`).
+## Getting started
+
+1. Make a folder `src/classes/<Name>/` in your project with a file `class.ts` that holds a class of the same name.
+2. Place the class in a level and press **Play**.
+
+The [TypeScript guide](https://github.com/Far-Beyond-Pulsar/docs/blob/main/public/docs/guides/game-dev/typescript-scripts.md) has examples.
+
+## What you need
+
+Pulsar. The plugin comes with the engine and is on by default, so there is nothing to install. A project can turn it off in its `Pulsar.toml`:
+
+```toml
+[plugins]
+"pulsar.typescript" = false
+```
+
+- Nothing more to run scripts: there is no JavaScript runtime.
+- For completion in the code editor, Node.js and typescript-language-server. The editor can install the server for you when you ask.
 
 ## What it does
 
@@ -32,7 +46,14 @@ closures and object literals are not supported.
 It is an editor tool (`editor_only`): a game runs the compiled modules and
 never links it. Editing code is the code editor's job.
 
-## Layout
+## For developers
+
+`pulsar.typescript` ("TypeScript") is a plugin of
+[Pulsar-Native](https://github.com/Far-Beyond-Pulsar/Pulsar-Native), which
+vendors this repository as a git submodule at `plugins/vendor/typescript`. A
+project turns it on or off in its `Pulsar.toml` (`[plugins]`).
+
+### Layout
 
 | Path | What |
 |---|---|
@@ -43,7 +64,7 @@ never links it. Editing code is the code editor's job.
 
 `ICON-NOTICE.md` has the notice for the plugin's icon.
 
-## Building and testing
+### Building and testing
 
 This plugin's crates are members of Pulsar-Native's workspace (their
 dependencies are `workspace = true`), so it builds only inside a Pulsar-Native
