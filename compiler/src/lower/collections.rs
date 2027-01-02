@@ -9,8 +9,8 @@
 //! silently behaves differently from the TypeScript it reads as.
 
 use oxc_ast::ast::{
-    Argument, ArrayExpression, ArrayExpressionElement, BindingPattern, Expression, ForOfStatement,
-    ForStatementLeft, NewExpression,
+    Argument, ArrayExpression, ArrayExpressionElement, ArrayPatternElement, BindingPattern,
+    Expression, ForOfStatement, ForStatementLeft, NewExpression,
 };
 use oxc_span::{GetSpan, Span};
 use pulsar_script_vm::{BinOp, CollOp, Constant, Instr, Reg, Type};
@@ -1007,7 +1007,7 @@ impl Cx<'_, '_> {
         let pair = match pattern {
             BindingPattern::ArrayPattern(array) if array.rest.is_none() => {
                 match array.elements.as_slice() {
-                    [Some(BindingPattern::BindingIdentifier(k)), Some(BindingPattern::BindingIdentifier(v))] => {
+                    [ArrayPatternElement::BindingIdentifier(k), ArrayPatternElement::BindingIdentifier(v)] => {
                         Some((k.name.as_str(), v.name.as_str()))
                     }
                     _ => None,
