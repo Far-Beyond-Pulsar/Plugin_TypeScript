@@ -57,6 +57,7 @@ pub static SPEC: LanguageServerSpec = LanguageServerSpec {
     commands: &[],
     prepare_workspace: Some(prepare_workspace),
     installer: Some(&install::INSTALLER),
+    releases: None,
 };
 
 /// The server if it is there and can run, without installing anything.
