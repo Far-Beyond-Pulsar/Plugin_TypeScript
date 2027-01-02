@@ -7,6 +7,8 @@
 //! otherwise, even with a verified digest: the digest says it is the pinned
 //! one, not that this reader may be careless).
 
+#![cfg_attr(test, expect(clippy::disallowed_methods))]
+
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 

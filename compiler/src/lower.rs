@@ -18,8 +18,7 @@ use oxc_ast::ast::{
     Statement, TSAccessibility, TSType, TSTypeName, TSTypeOperatorOperator, UnaryOperator,
     UpdateOperator, VariableDeclarationKind,
 };
-use oxc_parser::Parser;
-use oxc_span::{GetSpan, SourceType, Span};
+use oxc_span::{GetSpan, Span};
 use pulsar_script_vm::module_builder::{
     binary_result, BuildError, FunctionBuilder, FunctionHandle, Local, ModuleBuilder,
 };
