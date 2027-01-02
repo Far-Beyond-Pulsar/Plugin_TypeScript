@@ -129,6 +129,7 @@ fn observe(module: Module, steps: &[Step]) -> Vec<String> {
                 waiting.sort_by(|a, b| a.0.total_cmp(&b.0));
                 let due = waiting.iter().take_while(|(wake, _)| *wake <= now).count();
                 let mut outcomes = Vec::new();
+                #[expect(clippy::needless_collect, reason = "resuming adds to `waiting`")]
                 for (_, continuation) in waiting.drain(..due).collect::<Vec<_>>() {
                     let mut host = Host::at_time(&mut world, entity, now);
                     let result = vm.resume(
