@@ -11,11 +11,11 @@ oxc_allocator = { workspace = true }
 oxc_ast = { workspace = true }
 oxc_parser = { workspace = true }
 oxc_span = { workspace = true }
-serde_json = { workspace = true }
 # Expressions and aliases chain any number deep; the walks grow their stack.
 stacker = { workspace = true }
 
 [dev-dependencies]
+serde_json = { workspace = true }
 pulsar_script_math = { workspace = true }
 pulsar_script_conformance = { workspace = true }
 pulsar_scenedb = { workspace = true }
