@@ -83,7 +83,7 @@ fn imported(source: &str) -> Vec<String> {
         .body
         .iter()
         .filter_map(|statement| match statement {
-            Statement::ImportDeclaration(i) => Some(i.source.value.as_str().to_owned()),
+            Statement::ImportDeclaration(i) => i.source.value.as_str().map(str::to_owned),
             _ => None,
         })
         .collect()
@@ -115,7 +115,7 @@ impl<'p> Items<'p> {
     pub fn take(&mut self, statement: &'p Statement<'p>, dir: &str) -> Result<bool, Refused> {
         match statement {
             Statement::ImportDeclaration(i) => {
-                let specifier = i.source.value.as_str();
+                let specifier = i.source.value.as_str().unwrap_or_default();
                 let path = resolve(dir, specifier);
                 if path.is_none() {
                     return Err((

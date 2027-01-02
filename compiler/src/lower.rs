@@ -961,7 +961,7 @@ impl<'a, 'p> Cx<'a, 'p> {
                         self.unsupported(method.span, what);
                         continue;
                     }
-                    if method.r#static || method.computed {
+                    if method.r#static || method.key.is_computed() {
                         self.unsupported(method.span, "static or computed methods");
                         continue;
                     }
@@ -1076,7 +1076,7 @@ impl<'a, 'p> Cx<'a, 'p> {
             return None;
         };
         if property.r#static
-            || property.computed
+            || property.key.is_computed()
             || property.declare
             || property.value.is_some()
             || property.decorators.len() != 1
@@ -1223,7 +1223,7 @@ impl<'a, 'p> Cx<'a, 'p> {
     }
 
     fn field(&mut self, property: &oxc_ast::ast::PropertyDefinition<'_>) -> Option<Field> {
-        if property.r#static || property.computed || property.declare {
+        if property.r#static || property.key.is_computed() || property.declare {
             self.unsupported(property.span, "static, computed or `declare` fields");
             return None;
         }
@@ -1467,7 +1467,7 @@ impl<'a, 'p> Cx<'a, 'p> {
             Expression::ParenthesizedExpression(p) => self.const_value(&p.expression, expected),
             Expression::BooleanLiteral(b) => Some((Constant::Bool(b.value), Type::Bool)),
             Expression::StringLiteral(s) => {
-                Some((Constant::Str(s.value.as_str().to_owned()), Type::Str))
+                Some((Constant::Str(s.value.display().to_string()), Type::Str))
             }
             Expression::NumericLiteral(n) => Some(number_constant(
                 n.value,
@@ -2059,7 +2059,7 @@ impl<'a, 'p> Cx<'a, 'p> {
                 Some(self.constant(f, Constant::Bool(b.value), Type::Bool))
             }
             Expression::StringLiteral(s) => {
-                Some(self.constant(f, Constant::Str(s.value.as_str().to_owned()), Type::Str))
+                Some(self.constant(f, Constant::Str(s.value.display().to_string()), Type::Str))
             }
             Expression::NumericLiteral(n) => {
                 let (constant, ty) =
@@ -3011,7 +3011,7 @@ fn string_call<'a>(expression: &'a Expression<'_>) -> Option<(&'a str, Vec<&'a s
         .arguments
         .iter()
         .map(|argument| match argument.as_expression()? {
-            Expression::StringLiteral(s) => Some(s.value.as_str()),
+            Expression::StringLiteral(s) => s.value.as_str(),
             _ => None,
         })
         .collect::<Option<Vec<_>>>()?;
@@ -3039,7 +3039,7 @@ fn decorator_call<'a>(expression: &'a Expression<'_>) -> Option<(&'a str, Option
     let argument = match call.arguments.as_slice() {
         [] => None,
         [one] => match one.as_expression()? {
-            Expression::StringLiteral(s) => Some(s.value.as_str().to_owned()),
+            Expression::StringLiteral(s) => Some(s.value.as_str()?.to_owned()),
             _ => return None,
         },
         _ => return None,
