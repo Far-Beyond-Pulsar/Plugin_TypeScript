@@ -7,6 +7,8 @@
 //! sample class. It needs Node and network (npx fetches `typescript`), so it
 //! is ignored by default: `just check-typescript-declarations`.
 
+#![expect(clippy::disallowed_methods)]
+
 use std::process::Command;
 
 use pulsar_script_ts::declarations;

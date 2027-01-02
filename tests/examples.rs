@@ -1,5 +1,7 @@
 //! Every embedded example class compiles with the plugin's own compiler.
 
+#![expect(clippy::disallowed_methods)]
+
 use plugin_editor_api::NativeRegistry;
 use plugin_typescript::{compile_project_classes, EXAMPLES};
 

@@ -14,6 +14,8 @@
 //! * readiness: the server reports `Initializing JS/TS language features` as
 //!   work-done progress; it is ready when that work has ended.
 
+#![cfg_attr(test, expect(clippy::disallowed_methods))]
+
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 

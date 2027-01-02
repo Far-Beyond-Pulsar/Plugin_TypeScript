@@ -14,6 +14,8 @@
 //! Nothing here is silent: no Node, or no server, is a [`LocateError`] marked
 //! missing, whose message says what is missing and what to do about it.
 
+#![cfg_attr(test, expect(clippy::disallowed_methods))]
+
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
