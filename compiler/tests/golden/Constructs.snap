@@ -1,3 +1,7 @@
+---
+source: plugins/vendor/typescript/compiler/tests/golden.rs
+expression: "compiled_json(class_name, source)"
+---
 {
   "format_version": 8,
   "name": "Constructs",

@@ -16,6 +16,7 @@ serde_json = { workspace = true }
 stacker = { workspace = true }
 
 [dev-dependencies]
+insta = { workspace = true }
 pulsar_script_math = { workspace = true }
 pulsar_script_conformance = { workspace = true }
 pulsar_scenedb = { workspace = true }

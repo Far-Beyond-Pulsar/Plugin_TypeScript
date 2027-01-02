@@ -1,10 +1,11 @@
 //! The lowering's output is recorded: compiling the fixtures must give, byte
 //! for byte, the modules checked in under `tests/golden/`. A change to how the
 //! compiler (or the `ModuleBuilder` it is a client of) emits a module shows
-//! here as a diff of the JSON. To accept an intended change, run with
-//! `UPDATE_GOLDEN=1` and review the diff.
+//! here as a diff of the JSON. To accept an intended change, run
+//! `cargo insta review` (or the tests with `INSTA_UPDATE=always`) and review
+//! the diff.
 
-// A test reading and (on request) rewriting its own fixture files, not the engine's I/O.
+// A test reading its own fixture files, not the engine's I/O.
 #![allow(clippy::disallowed_methods)]
 
 use std::path::{Path, PathBuf};
@@ -63,19 +64,9 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 fn check(name: &str, class_name: &str, source: &str) {
-    let path = golden_dir().join(format!("{name}.module.txt"));
-    let actual = compiled_json(class_name, source);
-    if std::env::var_os("UPDATE_GOLDEN").is_some() {
-        std::fs::write(&path, &actual).expect("write golden");
-        return;
-    }
-    let expected = std::fs::read_to_string(&path)
-        .unwrap_or_else(|e| panic!("{}: {e} (run with UPDATE_GOLDEN=1)", path.display()))
-        .replace("\r\n", "\n");
-    assert!(
-        actual == expected,
-        "{name}: the emitted module changed (UPDATE_GOLDEN=1 accepts an intended change)"
-    );
+    insta::with_settings!({snapshot_path => "golden", prepend_module_to_snapshot => false}, {
+        insta::assert_snapshot!(name, compiled_json(class_name, source));
+    });
 }
 
 #[test]
