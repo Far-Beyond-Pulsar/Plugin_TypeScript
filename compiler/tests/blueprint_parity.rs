@@ -7,6 +7,8 @@
 //! returns or whether it waits (and for how long), the `log` variable after
 //! every step, and the waiting calls.
 
+#![expect(clippy::disallowed_methods)]
+
 use std::sync::{Arc, Mutex};
 
 use pulsar_scenedb::{Entity, World};

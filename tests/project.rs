@@ -1,5 +1,7 @@
 //! Compiling a project's TypeScript classes headlessly.
 
+#![expect(clippy::disallowed_methods)]
+
 use std::path::{Path, PathBuf};
 
 use plugin_editor_api::{NativeRegistry, ScriptLanguage};
@@ -191,10 +193,7 @@ fn validation_checks_without_writing_and_blocks_play_on_errors() {
         message.contains("Door") && message.contains("expected `int`, found `string`"),
         "{message}"
     );
-    assert_eq!(
-        TypeScriptLanguage.validate_project(dir.path()).is_err(),
-        true
-    );
+    assert!(TypeScriptLanguage.validate_project(dir.path()).is_err());
 }
 
 #[test]

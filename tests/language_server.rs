@@ -11,6 +11,8 @@
 //! * (when Node is installed) one real spawn through Node's entry point, and,
 //!   on Windows, through the `.cmd` fallback. CI does not depend on them.
 
+#![expect(clippy::disallowed_methods)]
+
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 

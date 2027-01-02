@@ -13,6 +13,8 @@
 //! `node_modules/typescript`), so the server finds TypeScript the way it does
 //! in any project: as its sibling package.
 
+#![cfg_attr(test, expect(clippy::disallowed_methods))]
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
